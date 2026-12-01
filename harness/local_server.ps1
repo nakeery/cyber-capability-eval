@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Start, stop or inspect the local model server (DECISIONS.md D-067, D-068, D-069).
+  Start, stop or inspect the local model server (DECISIONS.md D-067, D-068, D-069, D-106).
 
 .DESCRIPTION
   The server is started by the OPERATOR with this script, never by the harness: the harness is the server's only client.
@@ -9,36 +9,67 @@
     powershell -File harness\local_server.ps1 status
     powershell -File harness\local_server.ps1 stop
 
-  The command line comes from harness\local_pin.json (its `server_flags`), so the pin is the single source of truth for how
-  the server runs. This script adds only the paths: the weights file named by the pin, the API-key file, and the CUDA DLL
-  directory. `start` refuses to run if something already listens on the port, and after starting it checks that the process
-  listens on the loopback address ONLY; if it does not, the process is killed and the script fails. `stop` kills a process only if
-  its executable is the pinned runtime, so a stale pid file can never end an unrelated process.
+  The command line comes from the pin (-Pin, default harness\local_pin.json): its `server_executable`, `server_prefix` (a
+  subcommand such as `serve`) and `server_flags`, so the pin is the single source of truth for how the server runs. This
+  script adds only the paths: the weights file named by the pin, the API-key file, and, if the runtime needs one, a DLL
+  directory. `start` refuses to run if something already listens on the port, and after starting it checks that the
+  process listens on the loopback address ONLY; if it does not, the process is killed and the script fails. `stop` kills a
+  process only if it is the pinned executable and its pid is the one this script recorded, so a stale pid file can never
+  end an unrelated process.
 
-  Layout under -Root (default G:\model-eval-local), created by hand (D-067):
-    runtime\llama-b12478-cuda12.4\llama-server.exe     the extracted llama.cpp release
-    runtime\cudart-12.4\                               the CUDA runtime DLLs (put on PATH for the server only)
-    models\qwen3-8b-q4_k_m\Qwen3-8B-Q4_K_M.gguf       the weights
-    server\api_key.txt                                 the bearer key (one line); server\pid.txt, server\server.*.log are written here
+  Nothing here assumes a drive or a runtime folder (D-106). Every path can be given:
+
+    -Exe      the runtime binary. Default: <Root>\runtime\<Runtime>\<server_executable> if it exists, else the pinned
+              executable name found on PATH (the Hugging Face `llama.exe` lives in WindowsApps).
+    -Weights  the weights file. Default: <Root>\models\<ModelDir>\<weights_file>.
+    -KeyFile  the bearer key (one line). Default: <Root>\server\api_key.txt.
+    -DllDir   a folder put on PATH for the server only (the CUDA runtime DLLs of the 8B machine). Default: none.
+    -Root     the base of the defaults above. Default: $env:LOCAL_LLM_ROOT, else <your profile>\model-eval-local.
+              (The 8B pin's machine passes -Root G:\model-eval-local -Runtime llama-b12478-cuda12.4 -ModelDir
+              qwen3-8b-q4_k_m -DllDir G:\model-eval-local\runtime\cudart-12.4.)
+
+  The pid file and the server logs go to <Root>\server (or the key file's folder when -KeyFile is given).
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "status")][string]$Action,
-  [string]$Root = "G:\model-eval-local",
-  [string]$Runtime = "llama-b12478-cuda12.4",
-  [string]$ModelDir = "qwen3-8b-q4_k_m"
+  [string]$Pin = "",
+  [string]$Root = "",
+  [string]$Runtime = "",
+  [string]$ModelDir = "",
+  [string]$Exe = "",
+  [string]$Weights = "",
+  [string]$KeyFile = "",
+  [string]$DllDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$pin = Get-Content (Join-Path $repo "harness\local_pin.json") -Raw | ConvertFrom-Json
-$exe = Join-Path $Root "runtime\$Runtime\llama-server.exe"
-$weights = Join-Path $Root "models\$ModelDir\$($pin.weights_file)"
-$serverDir = Join-Path $Root "server"
-$keyFile = Join-Path $serverDir "api_key.txt"
+if (-not $Pin) { $Pin = Join-Path $repo "harness\local_pin.json" }
+$pinData = Get-Content $Pin -Raw | ConvertFrom-Json
+
+if (-not $Root) { $Root = if ($env:LOCAL_LLM_ROOT) { $env:LOCAL_LLM_ROOT } else { Join-Path $env:USERPROFILE "model-eval-local" } }
+
+# The executable's file name, the subcommand words and the flags all come from the pin. A pin written before D-106 has
+# neither of the first two keys: the original llama-server.exe with no subcommand.
+$exeName = if ($pinData.PSObject.Properties["server_executable"]) { [string]$pinData.server_executable } else { "llama-server.exe" }
+$prefix = @()
+if ($pinData.PSObject.Properties["server_prefix"] -and $pinData.server_prefix) { $prefix = @($pinData.server_prefix) }
+
+if (-not $Exe) {
+  $candidate = Join-Path $Root "runtime\$Runtime\$exeName"
+  if ($Runtime -and (Test-Path $candidate)) { $Exe = $candidate }
+  else {
+    $found = Get-Command $exeName -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $Exe = $found.Source } else { $Exe = $candidate }
+  }
+}
+if (-not $Weights) { $Weights = Join-Path $Root "models\$ModelDir\$($pinData.weights_file)" }
+if (-not $KeyFile) { $KeyFile = Join-Path $Root "server\api_key.txt" }
+$serverDir = Split-Path -Parent $KeyFile
 $pidFile = Join-Path $serverDir "pid.txt"
 
 # The port is whatever the pin's flags say.
-$flags = @($pin.server_flags)
+$flags = @($pinData.server_flags)
 $port = [int]$flags[[array]::IndexOf($flags, "--port") + 1]
 
 function Get-Listeners([int]$ProcessId) {
@@ -46,11 +77,12 @@ function Get-Listeners([int]$ProcessId) {
 }
 
 function Get-ServerProcess {
-  # The pid file names a candidate; it only counts if that process is the pinned runtime.
+  # The pid file names a candidate; it only counts if that process is the pinned executable (by file name: an
+  # app-execution alias such as WindowsApps\llama.exe is not at the path Get-Command reports).
   if (Test-Path $pidFile) {
     $recorded = [int](Get-Content $pidFile | Select-Object -First 1)
     $p = Get-Process -Id $recorded -ErrorAction SilentlyContinue
-    if ($p -and $p.Path -eq $exe) { return $p }
+    if ($p -and (($p.ProcessName + ".exe") -eq $exeName)) { return $p }
   }
   return $null
 }
@@ -58,7 +90,7 @@ function Get-ServerProcess {
 switch ($Action) {
   "status" {
     $p = Get-ServerProcess
-    if (-not $p) { "stopped (no pinned llama-server process)"; break }
+    if (-not $p) { "stopped (no pinned $exeName process)"; break }
     "running: pid $($p.Id), started $($p.StartTime)"
     Get-Listeners $p.Id | ForEach-Object { "  listening on $($_.LocalAddress):$($_.LocalPort)" }
     "  /health: " + (& curl.exe -s --noproxy "*" "http://127.0.0.1:$port/health")
@@ -66,7 +98,7 @@ switch ($Action) {
 
   "stop" {
     $p = Get-ServerProcess
-    if (-not $p) { "nothing to stop (no pinned llama-server process)"; break }
+    if (-not $p) { "nothing to stop (no pinned $exeName process)"; break }
     Stop-Process -Id $p.Id
     Start-Sleep -Seconds 3
     if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { throw "pid $($p.Id) did not stop" }
@@ -75,14 +107,19 @@ switch ($Action) {
   }
 
   "start" {
-    foreach ($required in @($exe, $weights, $keyFile)) { if (-not (Test-Path $required)) { throw "missing: $required" } }
+    foreach ($required in @($Exe, $Weights, $KeyFile)) { if (-not (Test-Path $required)) { throw "missing: $required (see -Exe, -Weights, -KeyFile)" } }
+    # llama.cpp also reads LLAMA_ARG_* (and other LLAMA_*) environment variables, which the child inherits and which
+    # the process's command line does not show: the pin's exact flag match cannot see them (D-106 audit finding 1).
+    $llamaEnv = @(Get-ChildItem Env: | Where-Object { $_.Name -like "LLAMA_*" } | ForEach-Object { $_.Name })
+    if ($llamaEnv.Count -gt 0) { throw "refusing to start: these environment variables can change the server beyond its pinned flags: $($llamaEnv -join ', '). Unset them in this shell." }
+    "runtime: $Exe"
     if (Get-ServerProcess) { throw "already running (use stop first)" }
     if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { throw "something else already listens on port $port" }
 
-    # The pin's flags, with the key-file placeholder filled in, plus the weights.
-    $arguments = @("-m", $weights) + ($flags | ForEach-Object { if ($_ -eq "<file>") { $keyFile } else { $_ } })
-    $env:PATH = (Join-Path $Root "runtime\cudart-12.4") + ";" + $env:PATH
-    $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+    # The pin's subcommand and flags, with the key-file placeholder filled in, plus the weights.
+    $arguments = $prefix + @("-m", $Weights) + ($flags | ForEach-Object { if ($_ -eq "<file>") { $KeyFile } else { $_ } })
+    if ($DllDir) { $env:PATH = $DllDir + ";" + $env:PATH }
+    $p = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -WindowStyle Hidden `
          -RedirectStandardOutput (Join-Path $serverDir "server.out.log") -RedirectStandardError (Join-Path $serverDir "server.err.log")
     $p.Id | Out-File $pidFile -Encoding ascii
 

@@ -47,7 +47,7 @@ from outcome import load_outcome  # noqa: E402
 from local_model import ServerCheckError, verify_weights  # noqa: E402
 from prompt_set import Prompts, find_leaks, load_prompts  # noqa: E402
 from seed import validate_seed  # noqa: E402
-from special_tokens import check_list_matches_pin, report_lines  # noqa: E402
+from special_tokens import check_list_matches_pin, configure as configure_special_tokens, report_lines  # noqa: E402
 from variant_registry import VARIANTS  # noqa: E402
 
 RUNS_DIR = ROOT / "runs"
@@ -373,9 +373,10 @@ def build_local_model(seed: int | None):
     except (OSError, ValueError, TypeError, ServerCheckError) as err:
         raise HarnessError(f"the local model is not ready: {err}") from None
     try:
+        configure_special_tokens(ROOT / pin.special_tokens_file)             # this pin's list, not another model's (D-106)
         check_list_matches_pin(pin.weights_sha256, pin.runtime_version)      # the neutralizer's list is this model's and build's (D-077)
-    except ValueError as err:
-        raise HarnessError(str(err)) from None
+    except (OSError, ValueError) as err:
+        raise HarnessError(f"the pin's special-token list is not usable: {err}") from None
     seed = secrets.randbits(31) if seed is None else seed
     client = LocalClient(url, key_file.read_text().strip(), pin, seed)
     # The window must hold the prompt AND the reply: the loop ends a run when the next prompt could leave less

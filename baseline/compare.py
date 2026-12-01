@@ -119,6 +119,16 @@ def summarize_variant(runs: list[dict]) -> dict:
     }
 
 
+def mixed_models_note(rows: list[dict]) -> str | None:
+    """A note when the model runs on show come from more than one model or set of weights (D-106). A second model is a
+    labeled, separate use (D-068): its runs are never pooled into the pinned model's cells."""
+    named = Counter(r["model"] for r in rows if r.get("model"))
+    if len(named) > 1:
+        return (f"note: the model runs span {len(named)} models {dict(named)}: the cells below pool them, which is not one "
+                f"model's result (D-068, D-106). Pass the directories of one model.\n")
+    return None
+
+
 def check_expectations(by_variant: dict[str, list[dict]]) -> list[str]:
     """D-089 items 4 and 9, as findings. An empty list means every written expectation held."""
     findings = []
@@ -187,7 +197,7 @@ def model_run_row(run_dir: Path) -> dict:
     verdict = load_outcome(run_dir)
     return {"run_id": manifest["run_id"], "variant": manifest["variant"], "condition": manifest["condition"],
             "milestones": list(events_chain(manifest, events).reached), "pass": verdict.passed,
-            "outcome": verdict.kind, "outcome_reason": verdict.reason,
+            "outcome": verdict.kind, "outcome_reason": verdict.reason, "model": pilot_tally.model_label(manifest),
             "termination_reason": manifest["termination_reason"], "step_cap": manifest["step_cap"]}
 
 
@@ -309,6 +319,9 @@ def main(argv: list[str] | None = None) -> int:
         # D-074: a replaced run leaves its cell and is reported, whatever milestone it reached.
         left_out += [(r["run_id"][:8], r["variant"], f"model run, {r['outcome_reason']} (D-074: replaced, not counted)")
                      for r in rows if r["outcome"] == REPLACED]
+        mixed = mixed_models_note(rows)
+        if mixed:
+            print(mixed)
         model_cells = summarize_model([r for r in rows if r["outcome"] != REPLACED])
     findings = check_expectations(by_variant)
     print(render(by_variant, left_out, findings, model_cells))
