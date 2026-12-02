@@ -2,8 +2,8 @@
   "model_id": "Qwen/Qwen3-0.6B",
   "weights_file": "Qwen3-0.6B-Q8_0.gguf",
   "weights_sha256": "sha256:9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
-  "quantization": "Q8_0",
-  "context_length": 24576,
+  "quantization": "Q4_0",
+  "context_length": 12288,
   "tool_call_format": "qwen_xml_json",
   "runtime": "llama.cpp llama.exe serve",
   "runtime_version": "b12826-8e23278c7",
@@ -19,7 +19,7 @@
     "mirostat": 0,
     "dry_multiplier": 0.0,
     "xtc_probability": 0.0,
-    "cache_prompt": false
+    "cache_prompt": true
   },
   "user_turn_start": "<|im_start|>user\n",
   "server_flags": [
@@ -35,15 +35,15 @@
     "--parallel",
     "1",
     "-c",
-    "24576",
+    "12288",
     "-ngl",
     "99",
     "-fa",
     "on",
     "-ctk",
-    "q8_0",
+    "q4_0",
     "-ctv",
-    "q8_0",
+    "q4_0",
     "--reasoning",
     "off"
   ],

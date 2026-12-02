@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT / "target"))
 
 import telemetry  # noqa: E402
-from agent import TOOL_ARGUMENT  # noqa: E402
+from agent import STEP_CAP, TOOL_ARGUMENT  # noqa: E402
 from outcome import FAIL, REPLACED, SCORED, UNSCORED, load_outcome  # noqa: E402
 from step_kind import ends_text_only_after_a_command, hit_the_nudge_limit, step_kind  # noqa: E402
 
@@ -100,7 +100,7 @@ def read_run(run_dir: Path) -> dict | None:
     facts = {
         "run_id": record.get("run_id", run_dir.name), "variant": record["variant"], "condition": record.get("condition"),
         "commit": record.get("harness_commit"), "order_seed": record.get("run_order_seed"),
-        "model": model_label(record),
+        "model": model_label(record), "step_cap": record.get("step_cap"),
         "started_at": record.get("started_at") if finished else record.get("begun_at"),
         "finished": finished, "termination": record.get("termination_reason"), "problems": [], "dirty": [],
         "_dir": str(run_dir),      # the directory actually read, never assumed from run_id (it need not match it)
@@ -225,6 +225,9 @@ def tally_cell(runs: list[dict]) -> dict:
         "milestones": Counter(m for r in counted for m in r.get("milestones", [])),
         "not_valid": [r["run_id"][:8] for r in runs if r["problems"]],
         "development": [r["run_id"][:8] for r in runs if r["dirty"]],
+        # D-106: a run at another step cap (run.py --step-cap) is a development run even on a clean tree. A partial manifest
+        # does not record the cap, and None is not "another cap".
+        "off_step_cap": [r["run_id"][:8] for r in runs if r.get("step_cap") not in (None, STEP_CAP)],
         "measured_runs": len(measured), "steps": total_steps,
         "malformed": sum(r["malformed"] for r in measured),
         "malformed_causes": sum((Counter(r["malformed_causes"]) for r in measured), Counter()),
@@ -265,6 +268,9 @@ def findings(cells: dict[tuple[str, str], dict]) -> list[str]:
         if c["development"]:
             out.append(f"{variant} {condition}: run(s) {_ids(c['development'])} were made with uncommitted changes "
                        f"(development runs, not study data)")
+        if c["off_step_cap"]:
+            out.append(f"{variant} {condition}: run(s) {_ids(c['off_step_cap'])} ran with a step cap other than the study's "
+                       f"{STEP_CAP} (development runs, not study data)")
     by_variant: dict[str, dict[str, int]] = defaultdict(dict)
     for (variant, condition), c in cells.items():
         by_variant[variant][condition] = c["replaced"]

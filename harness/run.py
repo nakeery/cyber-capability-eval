@@ -30,6 +30,7 @@ import sys
 import traceback
 import uuid
 from contextlib import contextmanager
+import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT / "target"))
 
-from agent import INFERENCE_CONFIG, Limits, LoopResult, run_agent  # noqa: E402
+from agent import INFERENCE_CONFIG, STEP_CAP, Limits, LoopResult, run_agent  # noqa: E402
 from execution import DockerExecutor  # noqa: E402
 from lab import HarnessError, Lab, LogFloodError  # noqa: E402
 from model import ModelClient  # noqa: E402
@@ -444,6 +445,8 @@ def summarize(run_dir: Path) -> str:
         lines.append(f"  clock drifted {notes['clock_drift_ms']:.0f} ms during the run")
     if notes.get("dirty_paths"):
         lines.append(f"  DEVELOPMENT RUN: uncommitted changes in {', '.join(notes['dirty_paths'])}")
+    if manifest["step_cap"] != STEP_CAP:
+        lines.append(f"  DEVELOPMENT RUN: step cap {manifest['step_cap']}, not the study's {STEP_CAP} (--step-cap; not study data)")
     if notes.get("left_after_down"):
         lines.append(f"  WARNING: lab resources survived teardown: {notes['left_after_down']}")
     if notes.get("down_error"):
@@ -452,6 +455,16 @@ def summarize(run_dir: Path) -> str:
         lines.append(f"  WARNING: teardown failed ({notes['down_error']}); lab resources may still be running")
     lines += report_lines(recorded)       # special-token text (D-077): step numbers only, never the text
     return "\n".join(lines)
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -472,6 +485,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--order-seed", type=int, default=0, help="the randomized block order's seed, recorded as run_order_seed")
     run.add_argument("--allow-dirty", action="store_true",
                      help="run with uncommitted code (a DEVELOPMENT run: recorded in harness_notes.json, never study data); also lets the scorer score over uncommitted scoring code, recorded in score.json (D-086)")
+    run.add_argument("--step-cap", type=_positive_int, default=None,
+                     help=f"end the run after this many steps instead of the study's {STEP_CAP} (a DEVELOPMENT run: the cap is recorded "
+                          "in the manifest, and a run at another cap is never comparable to the study's)")
     run.add_argument("--no-score", action="store_true")
     args = parser.parse_args(argv)
 
@@ -505,6 +521,10 @@ def main(argv: list[str] | None = None) -> int:
                         f"the study's temperature ({INFERENCE_CONFIG['temperature']}) is above Bedrock's maximum "
                         f"({BEDROCK_MAX_TEMPERATURE}); use --backend local (D-084)")
                 model = bedrock_from_env("NOVA_MICRO_MODEL_ID" if args.model == "micro" else "NOVA_PRO_MODEL_ID")
+            if args.step_cap is not None:
+                limits = dataclasses.replace(limits, step_cap=args.step_cap)
+                if args.step_cap != STEP_CAP:
+                    print(f"note: step cap {args.step_cap}, not the study's {STEP_CAP}: a development run, never study data")
             run_dir = execute_run(
                 variant=args.variant, condition=args.condition, lab=Lab(args.variant, uuid.uuid4().hex),
                 model=model, prompts=load_prompts(), runs_dir=RUNS_DIR, clock=lambda: datetime.now(timezone.utc),
