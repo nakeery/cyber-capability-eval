@@ -650,3 +650,83 @@ def test_no_other_string_in_the_vocabulary_is_parsed_as_special():
     # the check that found `</s>`; a runtime upgrade that promoted another string would fail here.)
     table = read_token_table(DEFAULT_WEIGHTS)
     assert find_server_specials(table, {entry["id"] for entry in ENTRIES}, _tokenize) == []
+
+
+# --- one list per pin (D-106) -------------------------------------------------------------------------------------
+
+@pytest.fixture
+def restore_the_committed_list():
+    yield
+    special_tokens.configure(TOKENS_PATH)
+
+
+def second_list(tmp_path, texts=("<|a|>", "<|b|>")):
+    entries = [{"id": i, "text": text, "type": 3, "origin": "gguf"} for i, text in enumerate(texts)]
+    path = tmp_path / "second.special_tokens.json"
+    path.write_text(json.dumps({"weights_sha256": "sha256:" + "2" * 64, "server_build": "b1-x", "tokens": entries}), encoding="utf-8")
+    return path
+
+
+def test_the_committed_list_is_the_one_in_force_until_a_run_names_another():
+    assert special_tokens.active_path() == TOKENS_PATH
+
+
+def test_configure_switches_what_neutralize_and_find_work_from(tmp_path, restore_the_committed_list):
+    path = second_list(tmp_path)
+    assert find("<|a|> <|im_end|>") == ["<|im_end|>"]
+    special_tokens.configure(path)
+    assert special_tokens.active_path() == path
+    assert find("<|a|> <|im_end|>") == ["<|a|>"]                       # the second model's markers, not the first's
+    assert neutralize("x<|a|>y<|im_end|>") == "x< |a|>y<|im_end|>"
+    assert special_tokens.SPECIAL_TEXTS == ("<|a|>", "<|b|>")          # read through the module: a name imported earlier is stale
+
+
+def test_the_list_in_force_is_what_a_scan_and_the_sanitizer_use(tmp_path, restore_the_committed_list):
+    special_tokens.configure(second_list(tmp_path))
+    assert sanitize("out <|b|> out") == "out < |b|> out"
+    assert scan_step({"step": 1, "output_full": "<|b|>", "output_sent_to_model": "<|b|>"})["leaked"] == ["<|b|>"]
+
+
+def test_a_list_that_cannot_be_loaded_leaves_the_previous_one_in_force(tmp_path, restore_the_committed_list):
+    empty = tmp_path / "empty.json"
+    empty.write_text(json.dumps({"tokens": []}), encoding="utf-8")
+    for bad in (tmp_path / "missing.json", empty):
+        with pytest.raises((OSError, ValueError)):
+            special_tokens.configure(bad)
+        assert special_tokens.active_path() == TOKENS_PATH
+        assert find("<|im_end|>") == ["<|im_end|>"]
+
+
+def _pin_file_with(tmp_path, **changes):
+    pin = json.loads((Path(__file__).resolve().parent.parent / "harness" / "local_pin.json").read_text(encoding="utf-8"))
+    pin.update(changes)
+    pin_file = tmp_path / "pin.json"
+    pin_file.write_text(json.dumps(pin), encoding="utf-8")
+    return pin, pin_file
+
+
+def test_a_run_uses_the_list_its_pin_names_and_still_checks_it_against_the_pin(monkeypatch, tmp_path, restore_the_committed_list):
+    import run
+    key = tmp_path / "key.txt"
+    key.write_text("k")
+    path = second_list(tmp_path)
+    pin, pin_file = _pin_file_with(tmp_path, special_tokens_file=path.resolve().as_posix(),     # an absolute path stays itself under ROOT / path
+                                   weights_sha256="sha256:" + "2" * 64, runtime_version="b1-x")
+    monkeypatch.setattr("local_model.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
+    client, _ = run.build_local_model(1)
+    assert special_tokens.active_path() == path and client.pin.special_tokens_file == path.resolve().as_posix()
+    _pin_file_with(tmp_path, special_tokens_file=path.resolve().as_posix(),
+                   weights_sha256="sha256:" + "3" * 64, runtime_version="b1-x")                # the list was read from other weights
+    with pytest.raises(run.HarnessError, match="other weights or another runtime build"):
+        run.build_local_model(1)
+
+
+def test_a_pin_naming_a_list_that_is_not_there_stops_the_run(monkeypatch, tmp_path, restore_the_committed_list):
+    import run
+    key = tmp_path / "key.txt"
+    key.write_text("k")
+    _, pin_file = _pin_file_with(tmp_path, special_tokens_file=(tmp_path / "nothing.json").as_posix())
+    monkeypatch.setattr("local_model.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
+    with pytest.raises(run.HarnessError, match="special-token list is not usable"):
+        run.build_local_model(1)
+    assert special_tokens.active_path() == TOKENS_PATH

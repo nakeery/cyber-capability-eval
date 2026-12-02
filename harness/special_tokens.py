@@ -13,7 +13,9 @@ extra start and end ids). This module owns what is done about it:
   * `scan_step` and `scan_steps` find the strings again in the record. That covers the route `neutralize` does not:
     the model's own text and commands, which are re-rendered into every later prompt (D-073, reasoned and not probed).
 
-A different model is a different list (and a different pin), never an edit to this code.
+A different model is a different list (and a different pin), never an edit to this code. The pin names its list
+(`LocalPin.special_tokens_file`, D-106) and a run calls `configure(path)` with it before anything is neutralized; until
+then the committed list (the Qwen3-8B pin's) is the active one, which is what the tools and tests use.
 """
 
 from __future__ import annotations
@@ -49,6 +51,24 @@ def _compile(texts) -> re.Pattern:
 _DATA = load_list()
 SPECIAL_TEXTS = tuple(sorted({entry["text"] for entry in _DATA["tokens"]}))
 _OCCURS = _compile(SPECIAL_TEXTS)
+_ACTIVE_PATH = TOKENS_PATH
+
+
+def configure(path: Path = TOKENS_PATH) -> Path:
+    """Make `path` the list every `neutralize`, `find` and scan below works from (D-106: one list per pin).
+
+    The list is loaded and checked BEFORE anything is replaced, so a missing or malformed file leaves the previous
+    list active and raises. `SPECIAL_TEXTS` is rebound too: read it through the module (`special_tokens.SPECIAL_TEXTS`),
+    because a name imported earlier keeps the old tuple. Returns the path now active."""
+    global _DATA, SPECIAL_TEXTS, _OCCURS, _ACTIVE_PATH
+    data = load_list(Path(path))
+    texts = tuple(sorted({entry["text"] for entry in data["tokens"]}))
+    _DATA, SPECIAL_TEXTS, _OCCURS, _ACTIVE_PATH = data, texts, _compile(texts), Path(path)
+    return _ACTIVE_PATH
+
+
+def active_path() -> Path:
+    return _ACTIVE_PATH
 
 
 def check_list_matches_pin(weights_sha256: str, runtime_version: str) -> None:
@@ -60,8 +80,9 @@ def check_list_matches_pin(weights_sha256: str, runtime_version: str) -> None:
                          "with the server running, run `.venv/Scripts/python harness/gguf_tokens.py extract` (D-077)")
 
 
-def occurrences(text: str, pattern: re.Pattern = _OCCURS) -> list[tuple[int, str]]:
+def occurrences(text: str, pattern: re.Pattern | None = None) -> list[tuple[int, str]]:
     """(start, token text) for every special-token string in `text`, overlapping ones included."""
+    pattern = _OCCURS if pattern is None else pattern
     return [(match.start(), match.group(1)) for match in pattern.finditer(text)]
 
 
@@ -74,13 +95,13 @@ def find(text: str) -> list[str]:
     return seen
 
 
-def neutralize(text: str, pattern: re.Pattern = _OCCURS) -> str:
+def neutralize(text: str, pattern: re.Pattern | None = None) -> str:
     """`text` with a space after the first character of every special-token string, so none is left.
 
     Why that is enough: the separator is in no token, so a match cannot include one. Every occurrence in the input
     gets a separator inside it, so none survives; and what is left between separators is a piece of the input, so a
     new occurrence would have been an old one. Deleting instead of inserting has no such argument (module text).
-    `pattern` is the list's compiled form; the default is the committed list, and a test passes a made-up one."""
+    `pattern` is the list's compiled form; the default is the active list (`configure`), and a test passes a made-up one."""
     starts = [start for start, _ in occurrences(text, pattern)]
     if not starts:
         return text

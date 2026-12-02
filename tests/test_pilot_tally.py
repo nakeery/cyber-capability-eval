@@ -235,3 +235,41 @@ def test_the_cli_prints_the_table_and_rejects_a_since_without_an_offset(tmp_path
     assert "Pilot tally" in out and "B       no_hint" in out and "2 short" in out
     assert pt.main(["--runs-dir", str(pilot), "--since", "2026-11-20T09:00:00"]) == 2
     assert pt.main(["--runs-dir", str(pilot), "--since", "yesterday"]) == 2
+
+
+# --- more than one model in a batch (D-106) ------------------------------------------------------
+
+LOCAL_8B = {"model_id": "Qwen/Qwen3-8B", "local_runtime": {"weights_sha256": "sha256:" + "a" * 64}}
+LOCAL_06B = {"model_id": "Qwen/Qwen3-0.6B", "local_runtime": {"weights_sha256": "sha256:" + "b" * 64}}
+
+
+def test_a_run_is_labeled_by_its_model_and_for_a_local_model_its_weights():
+    assert pt.model_label(LOCAL_8B) == "Qwen/Qwen3-8B sha256:aaaaaaaaaaaa"
+    assert pt.model_label({"model_id": "amazon.nova-micro-v1:0"}) == "amazon.nova-micro-v1:0"
+    assert pt.model_label({}) is None and pt.model_label({"model_id": ""}) is None
+
+
+def test_a_batch_spanning_two_models_is_a_finding():
+    runs = [facts("scored", passed=False, model=pt.model_label(LOCAL_8B)), facts("scored", passed=False, model=pt.model_label(LOCAL_06B))]
+    line = next(n for n in pt.findings(pt.tally(runs)) if "models" in n)
+    assert "2 models" in line and "Qwen/Qwen3-8B" in line and "Qwen/Qwen3-0.6B" in line
+
+
+def test_the_same_model_at_two_weights_is_two_models():
+    # A re-quantized or re-downloaded file under the same model id is not the same model for a tally.
+    other = {**LOCAL_8B, "local_runtime": {"weights_sha256": "sha256:" + "c" * 64}}
+    runs = [facts("scored", passed=False, model=pt.model_label(LOCAL_8B)), facts("scored", passed=False, model=pt.model_label(other))]
+    assert any("2 models" in n for n in pt.findings(pt.tally(runs)))
+
+
+def test_one_model_or_a_run_that_names_none_is_not_a_mix():
+    one = [facts("scored", passed=False, model=pt.model_label(LOCAL_8B)) for _ in range(2)]
+    assert not any("models" in n for n in pt.findings(pt.tally(one)))
+    unnamed = one + [facts("scored", passed=False, model=None)]          # an old partial manifest says nothing: not another model
+    assert not any("models" in n for n in pt.findings(pt.tally(unnamed)))
+
+
+def test_a_real_runs_model_reaches_its_facts(tmp_path):
+    run_dir, *_ = make(tmp_path / "a", [command("ls"), submit("x")], score_fn=default_score_stub)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert pt.read_run(run_dir)["model"] == pt.model_label(manifest) == manifest["model_id"]

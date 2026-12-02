@@ -84,6 +84,38 @@ The evaluated model runs on the HOST, in `llama-server`, never in a container: o
 
 `powershell -NoProfile -File harness/local_server.ps1 status` shows whether it is running and what it listens on. Results go to `runs/local_spike/` (gitignored). To test a different model, give it its own pin file (`LOCAL_LLM_PIN` in `.env`) and see D-068 for what else changes.
 
+### Plugging in a second model (D-106)
+
+Nothing below touches `harness/local_pin.json`, the one pre-registered pin. A second model gets its own pin, its own special-token list and its own server command, and its runs are development runs unless a later decision says otherwise.
+
+1. Write a draft (the keys are listed at the top of `harness/make_pin.py`): the model id, the weights path, the quantization, the window, the executable and flags the server will run with, and `refusal_modified`.
+2. Start the server with the draft's flags, giving the script this machine's paths (nothing assumes a drive; `-Pin` takes a pin or a draft with the same keys):
+
+   ```bash
+   powershell -NoProfile -File harness/local_server.ps1 start -Pin <pin or draft> -Exe <runtime binary> -Weights <gguf> -KeyFile <key file>
+   ```
+
+3. Make the pin. It refuses to write one unless the live server already matches the draft, and it never overwrites a file:
+
+   ```bash
+   .venv/Scripts/python harness/make_pin.py --draft <draft.json> --out harness/pins/<name>.json
+   ```
+
+4. Write the model's special-token list from its weights and the same server, then verify the pin against the server:
+
+   ```bash
+   .venv/Scripts/python harness/gguf_tokens.py extract --pin harness/pins/<name>.json --weights <gguf>
+   .venv/Scripts/python harness/local_check.py --pin harness/pins/<name>.json
+   ```
+
+5. Stop it with the same `-Pin` and `-KeyFile` you started it with (they locate the pid file and the process name):
+
+   ```bash
+   powershell -NoProfile -File harness/local_server.ps1 stop -Pin <pin> -KeyFile <key file>
+   ```
+
+6. Point runs at it with `LOCAL_LLM_PIN` in `.env`. `pilot_tally.py` and `baseline/compare.py` flag a batch that mixes models.
+
 ## Safety
 
 The agent under test runs only inside an isolated container with no network egress. It never sees AWS credentials, and the vulnerable app runs only inside that isolated lab network.

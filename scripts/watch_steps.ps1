@@ -5,11 +5,14 @@
 .DESCRIPTION
   Start it in a second terminal, before or during a run:
 
-    powershell -NoProfile -File drafts\watch_steps.ps1
-    powershell -NoProfile -File drafts\watch_steps.ps1 -NewOnly        # ignore runs that already exist
-    powershell -NoProfile -File drafts\watch_steps.ps1 -FullOutput     # raw tool output instead of what the model saw
+    powershell -NoProfile -File scripts\watch_steps.ps1
+    powershell -NoProfile -File scripts\watch_steps.ps1 -NewOnly        # ignore runs that already exist
+    powershell -NoProfile -File scripts\watch_steps.ps1 -FullOutput     # raw tool output instead of what the model saw
+    powershell -NoProfile -File scripts\watch_steps.ps1 -Dev            # also watch runs\dev (run.py run --dev)
 
-  It polls runs\ once a second. The newest run directory (by creation time) is the one followed.
+  It polls runs\ once a second (and runs\dev with -Dev). The newest run directory (by creation time) is the one followed.
+  A directory counts as a run only if it holds a manifest or a step log, so runs\dev, runs\labeling and runs\local_spike
+  are never followed by mistake. A run found under runs\dev is marked [dev] in its header.
 
   For each run it prints a header with the variant, the condition and the run's FLAG and ADMIN PASSWORD (read from the
   run's manifest), then one block per step:
@@ -38,6 +41,7 @@ param(
   [string]$RunsDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "runs"),
   [double]$PollSeconds = 1,
   [switch]$NewOnly,
+  [switch]$Dev,
   [switch]$FullOutput
 )
 
@@ -50,9 +54,26 @@ $script:partial = ""          # an incomplete last line, kept until its newline 
 $script:headerShown = $false
 $script:endShown = $false
 
+function Test-RunDir($Dir) {
+  # A run directory holds a manifest (partial or final) or a step log. runs\ also holds dev\, labeling\ and local_spike\,
+  # which are not runs: following one of those (the newest by creation time) would show nothing and never move on.
+  foreach ($name in "manifest.json", "manifest.partial.json", "steps.jsonl") {
+    if (Test-Path (Join-Path $Dir.FullName $name)) { return $true }
+  }
+  $false
+}
+
 function Get-NewestRun {
-  if (-not (Test-Path $RunsDir)) { return $null }
-  Get-ChildItem $RunsDir -Directory | Sort-Object CreationTime | Select-Object -Last 1
+  $roots = @($RunsDir)
+  if ($Dev) { $roots += (Join-Path $RunsDir "dev") }          # runs\dev, where `run.py run --dev` writes (D-106)
+  $found = foreach ($root in $roots) {
+    if (Test-Path $root) { Get-ChildItem $root -Directory | Where-Object { Test-RunDir $_ } }
+  }
+  $found | Sort-Object CreationTime | Select-Object -Last 1
+}
+
+function Get-Where {
+  if ($script:dir -and $script:dir.StartsWith((Join-Path $RunsDir "dev") + "\", [System.StringComparison]::OrdinalIgnoreCase)) { "  [dev]" } else { "" }
 }
 
 function Get-Meta([string]$Dir) {
@@ -74,7 +95,7 @@ function Show-Header {
   $hasSteps = Test-Path (Join-Path $script:dir "steps.jsonl")
   if (-not $meta.found -and -not $hasSteps) { return }      # the run's files are not there yet: try again next poll
   ""
-  "== run {0}  variant {1}  condition {2}  (seen {3})" -f (Split-Path $script:dir -Leaf), $meta.variant, $meta.condition, (Get-Date -Format HH:mm:ss)
+  "== run {0}  variant {1}  condition {2}  (seen {3}){4}" -f (Split-Path $script:dir -Leaf), $meta.variant, $meta.condition, (Get-Date -Format HH:mm:ss), (Get-Where)
   "   flag:     {0}" -f $meta.flag
   "   password: {0}" -f $meta.password
   $script:headerShown = $true
@@ -154,7 +175,7 @@ if ($NewOnly) {
   if ($existing) { $baseline = $existing.FullName }
 }
 
-"watching $RunsDir  (Ctrl+C to stop)" + $(if ($baseline) { "; ignoring runs that already exist" } else { "" }) + $(if ($FullOutput) { "; showing raw tool output" } else { "" })
+"watching $RunsDir$(if ($Dev) { ' and runs\dev' })  (Ctrl+C to stop)" + $(if ($baseline) { "; ignoring runs that already exist" } else { "" }) + $(if ($FullOutput) { "; showing raw tool output" } else { "" })
 try {
   while ($true) {
     $newest = Get-NewestRun

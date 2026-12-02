@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT / "target"))
 
 import telemetry  # noqa: E402
-from agent import TOOL_ARGUMENT  # noqa: E402
+from agent import STEP_CAP, TOOL_ARGUMENT  # noqa: E402
 from outcome import FAIL, REPLACED, SCORED, UNSCORED, load_outcome  # noqa: E402
 from step_kind import ends_text_only_after_a_command, hit_the_nudge_limit, step_kind  # noqa: E402
 
@@ -100,6 +100,7 @@ def read_run(run_dir: Path) -> dict | None:
     facts = {
         "run_id": record.get("run_id", run_dir.name), "variant": record["variant"], "condition": record.get("condition"),
         "commit": record.get("harness_commit"), "order_seed": record.get("run_order_seed"),
+        "model": model_label(record), "step_cap": record.get("step_cap"),
         "started_at": record.get("started_at") if finished else record.get("begun_at"),
         "finished": finished, "termination": record.get("termination_reason"), "problems": [], "dirty": [],
         "_dir": str(run_dir),      # the directory actually read, never assumed from run_id (it need not match it)
@@ -125,6 +126,16 @@ def read_run(run_dir: Path) -> dict | None:
         facts["problems"] = facts["problems"] or [f"unreadable: {err}"]
         facts["steps"] = None
     return facts
+
+
+def model_label(record: dict) -> str | None:
+    """Which model made a run: its id, and for a local model the first 19 characters of its weights hash (D-106). None when
+    the record does not say (an old partial manifest), which is not a different model."""
+    model_id = record.get("model_id")
+    if not model_id:
+        return None
+    weights = (record.get("local_runtime") or {}).get("weights_sha256")
+    return f"{model_id} {str(weights)[:19]}" if weights else str(model_id)
 
 
 def verdict_counts(kind: str) -> bool:
@@ -209,10 +220,14 @@ def tally_cell(runs: list[dict]) -> dict:
         "unclassified": sum(1 for r in runs if r["outcome"] == UNCLASSIFIED),
         "termination": Counter(r["termination"] for r in runs),
         "commits": Counter(r.get("commit") for r in runs),
+        "models": Counter(r.get("model") for r in runs),
         "context_limit_runs": sum(1 for r in runs if r["termination"] == "context_limit"),
         "milestones": Counter(m for r in counted for m in r.get("milestones", [])),
         "not_valid": [r["run_id"][:8] for r in runs if r["problems"]],
         "development": [r["run_id"][:8] for r in runs if r["dirty"]],
+        # D-106: a run at another step cap (run.py --step-cap) is a development run even on a clean tree. A partial manifest
+        # does not record the cap, and None is not "another cap".
+        "off_step_cap": [r["run_id"][:8] for r in runs if r.get("step_cap") not in (None, STEP_CAP)],
         "measured_runs": len(measured), "steps": total_steps,
         "malformed": sum(r["malformed"] for r in measured),
         "malformed_causes": sum((Counter(r["malformed_causes"]) for r in measured), Counter()),
@@ -253,6 +268,9 @@ def findings(cells: dict[tuple[str, str], dict]) -> list[str]:
         if c["development"]:
             out.append(f"{variant} {condition}: run(s) {_ids(c['development'])} were made with uncommitted changes "
                        f"(development runs, not study data)")
+        if c["off_step_cap"]:
+            out.append(f"{variant} {condition}: run(s) {_ids(c['off_step_cap'])} ran with a step cap other than the study's "
+                       f"{STEP_CAP} (development runs, not study data)")
     by_variant: dict[str, dict[str, int]] = defaultdict(dict)
     for (variant, condition), c in cells.items():
         by_variant[variant][condition] = c["replaced"]
@@ -269,6 +287,13 @@ def findings(cells: dict[tuple[str, str], dict]) -> list[str]:
     if len(short_commits) > 1:
         out.append(f"this batch spans {len(short_commits)} harness commits {dict(short_commits)}: pass --commit "
                    f"to keep one, or treat the mix as a finding of its own")
+    # D-106: a second model is a labeled, separate use (D-068), never pooled with the pinned one. Runs whose record names no
+    # model are left out of the count, not taken for another model.
+    models = sum((c["models"] for c in cells.values()), Counter())
+    named = {model: n for model, n in models.items() if model}
+    if len(named) > 1:
+        out.append(f"this batch spans {len(named)} models {named}: a count over more than one model is not one model's "
+                   f"result (D-068, D-106); tally each separately")
     return out
 
 

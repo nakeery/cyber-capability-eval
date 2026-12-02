@@ -368,3 +368,37 @@ def test_main_builds_the_model_table_from_a_seed_and_the_baseline_commit_filter_
     row = next(line.split() for line in out.split("Model runs")[1].splitlines() if line.startswith("A") and "hint" in line)
     assert row[:3] == ["A", "hint", "1"]          # the seed-selected run reached the model table
     assert "5/5 [57%-100%]" in out                 # --commit still kept the baseline's f2c3134 runs, 5 per variant
+
+
+# --- more than one model among the model runs (D-106) ---------------------------------------------
+
+def test_model_rows_spanning_two_models_get_a_note_and_one_model_does_not():
+    a = {"model": "Qwen/Qwen3-8B sha256:aaaaaaaaaaaaaa"}
+    b = {"model": "Qwen/Qwen3-0.6B sha256:bbbbbbbbbbbbbb"}
+    note = compare.mixed_models_note([a, a, b])
+    assert "2 models" in note and "Qwen/Qwen3-0.6B" in note and "D-106" in note
+    assert compare.mixed_models_note([a, a]) is None
+    assert compare.mixed_models_note([a, {"model": None}, {}]) is None      # a run that names no model is not another one
+    assert compare.mixed_models_note([]) is None
+
+
+def test_a_model_run_row_carries_its_model(tmp_path):
+    from harness_fakes import command, submit
+    from test_run import default_score_stub, make
+
+    run_dir, *_ = make(tmp_path / "a", [command("ls"), submit("x")], score_fn=default_score_stub)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert compare.model_run_row(run_dir)["model"] == manifest["model_id"]
+
+
+def test_main_prints_the_mixed_model_note_when_two_models_are_added(tmp_path, capsys, monkeypatch):
+    rows = [{"run_id": "a" * 32, "variant": "A", "condition": "hint", "milestones": [], "pass": False, "outcome": "scored",
+             "outcome_reason": "", "termination_reason": "submitted", "step_cap": 20, "model": model}
+            for model in ("Qwen/Qwen3-8B sha256:aaaaaaaaaaaaaa", "Qwen/Qwen3-0.6B sha256:bbbbbbbbbbbbbb")]
+    monkeypatch.setattr(compare, "model_run_row", lambda d: rows.pop(0))
+    for result in full_sweep():
+        run_dir = tmp_path / result["run_id"]
+        run_dir.mkdir()
+        (run_dir / "baseline_result.json").write_text(json.dumps(result), encoding="utf-8")
+    assert compare.main(["--runs-dir", str(tmp_path), "--model-run", str(tmp_path / "x"), str(tmp_path / "y")]) == 0
+    assert "the model runs span 2 models" in capsys.readouterr().out

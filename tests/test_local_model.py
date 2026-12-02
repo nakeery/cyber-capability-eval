@@ -904,3 +904,104 @@ def test_the_check_and_spike_scripts_import_and_take_no_required_arguments():
     import local_spike
     for module in (local_check, local_spike):
         assert callable(module.main)
+
+
+# --- a server that is not llama-server.exe: the pin names its process (D-106) ---------------------------
+
+LLAMA_EXE = "C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\llama.exe"
+
+
+def second_pin(**changes):
+    """A pin for the `llama.exe serve ...` shape D-106 plugs in: the committed pin's flags, a different executable and a
+    one-word subcommand in front of them."""
+    return dataclasses.replace(LocalPin.from_file(), server_executable="llama.exe", server_prefix=["serve"], **changes)
+
+
+def llama_exe_facts(pin, *, prefix=None, exe=LLAMA_EXE, flags=None, weights="C:\\models\\Qwen3-8B-Q4_K_M.gguf", **changes):
+    prefix = list(pin.server_prefix) if prefix is None else prefix
+    flags = list(pin.server_flags if flags is None else flags)
+    line = f'"{exe}" ' + " ".join(prefix + ["-m", weights] + [KEYFILE if f == "<file>" else f for f in flags])
+    return {"pid": 4242, "path": exe, "address": "127.0.0.1", "command_line": line, **changes}
+
+
+def test_a_pin_without_the_process_fields_names_the_original_llama_server():
+    pin = LocalPin.from_file()
+    assert (pin.server_executable, pin.server_prefix, pin.special_tokens_file) == ("llama-server.exe", [], "harness/special_tokens.json")
+
+
+def test_the_new_process_fields_round_trip_through_a_pin_file(tmp_path):
+    pin = second_pin(special_tokens_file="harness/pins/x.special_tokens.json")
+    path = tmp_path / "pin.json"
+    path.write_text(json.dumps(asdict(pin)), encoding="utf-8")
+    assert LocalPin.from_file(path) == pin
+
+
+def test_llama_exe_serve_passes_when_the_pin_names_it():
+    pin = second_pin()
+    problems, weights = local_model.check_process(pin, llama_exe_facts(pin))
+    assert problems == [] and weights == "C:\\models\\Qwen3-8B-Q4_K_M.gguf"
+
+
+def test_llama_exe_is_refused_by_a_pin_that_names_llama_server():
+    # The pin decides what a legitimate server is: the default pin must not accept another binary because the flags match.
+    pin = second_pin()
+    problems, _ = local_model.check_process(LocalPin.from_file(), llama_exe_facts(pin))
+    assert any("not llama-server.exe" in p for p in problems), problems
+
+
+def test_a_missing_or_different_subcommand_is_refused():
+    pin = second_pin()
+    for prefix in ([], ["cli"], ["serve", "serve"]):
+        problems, _ = local_model.check_process(pin, llama_exe_facts(pin, prefix=prefix))
+        assert problems, prefix
+
+
+def test_the_flags_after_the_subcommand_are_still_matched_exactly():
+    pin = second_pin()
+    problems, _ = local_model.check_process(pin, llama_exe_facts(pin, flags=list(pin.server_flags) + ["--tools", "all"]))
+    assert any("different flags" in p for p in problems), problems          # an experimental option this build adds
+    problems, _ = local_model.check_process(pin, llama_exe_facts(pin, flags=[f for f in pin.server_flags if f != "--no-context-shift"]))
+    assert any("different flags" in p for p in problems), problems
+
+
+def test_another_executable_with_the_right_subcommand_is_refused():
+    pin = second_pin()
+    problems, _ = local_model.check_process(pin, llama_exe_facts(pin, exe="C:\\tools\\other.exe"))
+    assert any("not llama.exe" in p for p in problems), problems
+
+
+def test_the_executable_name_is_compared_without_regard_to_case():
+    pin = second_pin()
+    problems, _ = local_model.check_process(pin, llama_exe_facts(pin, exe=LLAMA_EXE.replace("llama.exe", "LLAMA.EXE")))
+    assert problems == []
+
+
+def test_sha256_file_agrees_with_verify_weights(tmp_path):
+    path = tmp_path / "w.gguf"
+    path.write_bytes(b"weights" * 1000)
+    digest = local_model.sha256_file(path, chunk=64)
+    assert digest == "sha256:" + hashlib.sha256(b"weights" * 1000).hexdigest()
+    local_model.verify_weights(path, digest)
+
+
+def test_a_pinned_executable_hash_is_checked_against_the_file_the_process_runs(tmp_path):
+    exe = tmp_path / "llama.exe"
+    exe.write_bytes(b"the real binary")
+    pin = second_pin(server_executable_sha256=local_model.sha256_file(exe))
+    assert local_model.check_process(pin, llama_exe_facts(pin, exe=str(exe)))[0] == []
+    exe.write_bytes(b"a different binary with the same name")
+    problems, _ = local_model.check_process(pin, llama_exe_facts(pin, exe=str(exe)))
+    assert any("not the pinned file" in p for p in problems), problems
+
+
+def test_a_pinned_executable_that_cannot_be_read_or_has_no_path_is_refused(tmp_path):
+    pin = second_pin(server_executable_sha256="sha256:" + "e" * 64)
+    for facts in (llama_exe_facts(pin, exe=str(tmp_path / "gone.exe")), {**llama_exe_facts(pin), "path": None}):
+        problems, _ = local_model.check_process(pin, facts)
+        assert any("not the pinned file" in p and "unreadable" in p for p in problems), problems
+
+
+def test_an_unpinned_executable_is_not_hashed_so_the_8b_pin_works_as_before():
+    pin = LocalPin.from_file()
+    assert pin.server_executable_sha256 is None
+    assert local_model.check_process(pin, good_facts())[0] == []        # its fake path does not exist, and is never read

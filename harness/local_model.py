@@ -103,6 +103,16 @@ class LocalPin:
     # different flags (thinking mode, a different template) or a changed prompt, none of which the other checks can see.
     # None means unpinned; the committed pin always has it (tests/test_local_model.py).
     rendered_prefixes: dict | None = None
+    # The server PROCESS this pin expects (D-106): its executable's file name and the subcommand words that come right after
+    # it (`llama.exe serve ...`; the original `llama-server.exe` has none). `server_flags` follow the prefix, as before.
+    server_executable: str = "llama-server.exe"
+    server_prefix: list = field(default_factory=list)
+    # This model's special-token list (D-106), a path relative to the repo root: a different model has a different list.
+    special_tokens_file: str = "harness/special_tokens.json"
+    # SHA-256 of the server's executable FILE (D-106 audit finding 2). The process's name alone says little: another
+    # `llama.exe` earlier on PATH would carry the same name and report any build it likes. None means not pinned (the 8B pin,
+    # made before this field); a pin made by make_pin.py always has it.
+    server_executable_sha256: str | None = None
 
     @staticmethod
     def from_file(path: Path = PIN_PATH) -> "LocalPin":
@@ -215,7 +225,8 @@ def check_process(pin: LocalPin, facts: dict) -> tuple[list[str], str | None]:
     """(problems, the weights path the server was started with). Pure: judges what inspect_server_process found.
 
     The pin's `server_flags` are the flags the operator script passes (`<file>` stands for the key file). The process's
-    command line must be exactly those plus `-m <weights>` and the key-file path, in the same order, so a server
+    command line must be the pinned executable, the pin's `server_prefix` (a subcommand such as `serve`), then exactly
+    the flags plus `-m <weights>` and the key-file path, in the same order, so a server
     started by hand with a different KV type, with context shift left on, or on a wider address, is refused here."""
     if not facts:
         return ["no process listens on the server's port"], None
@@ -226,9 +237,23 @@ def check_process(pin: LocalPin, facts: dict) -> tuple[list[str], str | None]:
         tokens = [t.strip('"') for t in shlex.split(facts.get("command_line") or "", posix=False)]
     except ValueError:
         return problems + ["the server's command line could not be read"], None
-    if not tokens or Path(tokens[0].replace("\\", "/")).name.lower() != "llama-server.exe":
-        problems.append("the process on the port is not llama-server")
-    actual, weights_path, i = [], None, 1
+    expected_exe = pin.server_executable.lower()
+    if not tokens or Path(tokens[0].replace("\\", "/")).name.lower() != expected_exe:
+        problems.append(f"the process on the port is not {pin.server_executable}")
+    if pin.server_executable_sha256 is not None:
+        # The file the OPERATING SYSTEM says the process runs, not the first token of its command line.
+        exe_path = facts.get("path")
+        try:
+            actual_hash = sha256_file(Path(exe_path)) if exe_path else None
+        except OSError:
+            actual_hash = None
+        if actual_hash != pin.server_executable_sha256:
+            problems.append(f"the server's executable ({exe_path!r}) is not the pinned file (SHA-256 "
+                            f"{'unreadable' if actual_hash is None else actual_hash[:19] + '...'})")
+    prefix = list(pin.server_prefix)
+    if tokens[1:1 + len(prefix)] != prefix:
+        problems.append(f"the server's subcommand is {tokens[1:1 + len(prefix)]}, not the pinned {prefix}")
+    actual, weights_path, i = [], None, 1 + len(prefix)
     while i < len(tokens):
         if tokens[i] == "-m" and i + 1 < len(tokens):
             weights_path, i = tokens[i + 1], i + 2
@@ -397,13 +422,18 @@ class LocalClient:
                           raw_stop_reason=stop_type, raw_completion=raw)
 
 
-def verify_weights(path: Path, expected_sha256: str, chunk: int = 8 * 1024 * 1024) -> None:
-    """Hash the weights file and compare with the pin, every run: about ten seconds for 5 GB against a run of several
-    minutes. (A stamp cache keyed on size and modification time was removed in D-069: anything able to write the
-    file can also reset its modification time.)"""
+def sha256_file(path: Path, chunk: int = 8 * 1024 * 1024) -> str:
+    """"sha256:..." of a file, read in blocks."""
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         while block := handle.read(chunk):
             digest.update(block)
-    if "sha256:" + digest.hexdigest() != expected_sha256:
+    return "sha256:" + digest.hexdigest()
+
+
+def verify_weights(path: Path, expected_sha256: str, chunk: int = 8 * 1024 * 1024) -> None:
+    """Hash the weights file and compare with the pin, every run: about ten seconds for 5 GB against a run of several
+    minutes. (A stamp cache keyed on size and modification time was removed in D-069: anything able to write the
+    file can also reset its modification time.)"""
+    if sha256_file(path, chunk) != expected_sha256:
         raise ServerCheckError(f"{path.name} does not match the pinned SHA-256")

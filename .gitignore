@@ -34,6 +34,11 @@ terraform.rc
 # password and secret_key; they are random per run (secrets.token_urlsafe) and spent when the
 # run ends, and the author accepted publishing them. The PyRIT memory DB (*.db, below) stays
 # ignored. Curated, redacted results go in results/ and ARE committed.
+# Lock files: the harness's own runs/.lab.lock (one harness at a time, D-087) is a runtime marker, never a record.
+*.lock
+# runs/dev/ is where `run.py run --dev` writes development runs (D-106): never committed, never read by the tally.
+# Its flags and passwords are as spent as any other run's, but a development run is scratch work, not a record.
+/runs/dev/
 # Log files stay ignored, except each run's own logs and the sqlmap stage-1 log.
 *.log
 !runs/**/*.log

@@ -35,6 +35,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKENS_PATH = ROOT / "harness" / "special_tokens.json"
+# The 8B pin's weights, where the RTX 3070 machine kept them (D-067). Another machine passes --weights; nothing here assumes this exists.
 DEFAULT_WEIGHTS = Path("G:/model-eval-local/models/qwen3-8b-q4_k_m/Qwen3-8B-Q4_K_M.gguf")
 
 # llama.cpp's token types (LLAMA_TOKEN_TYPE_*) that its tokenizer matches in text when it parses special tokens.
@@ -219,15 +220,21 @@ def check_server_is_pinned(url: str, key: str, pin) -> str:
     return props["build_info"]
 
 
-def extract(weights: Path, out: Path) -> int:
+def extract(weights: Path, out: Path | None = None, pin_file: Path | None = None) -> int:
+    """Write the special-token list for a pin. `pin_file` defaults to LOCAL_LLM_PIN, else the committed pin; `out` to the
+    list that pin names (`special_tokens_file`, D-106)."""
     sys.path.insert(0, str(ROOT / "harness"))
     from local_model import LocalPin, local_settings, verify_weights
-    pin = LocalPin.from_file()
+    url, key_file, env_pin = local_settings()
+    pin_file = pin_file or env_pin
+    pin = LocalPin.from_file(pin_file) if pin_file else LocalPin.from_file()
+    out = out or ROOT / pin.special_tokens_file
+    if not weights.is_file():
+        raise SystemExit(f"no weights file at {weights}: pass --weights with this machine's path")
     verify_weights(weights, pin.weights_sha256)            # the list is only as good as the file it was read from
     table = read_token_table(weights)
     entries = special_entries(table)
     check_entries(entries)
-    url, key_file, _ = local_settings()
     key = key_file.read_text().strip()
     build = check_server_is_pinned(url, key, pin)
     extra = find_server_specials(table, {entry["id"] for entry in entries},
@@ -247,10 +254,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("extract", help="rewrite harness/special_tokens.json from the pinned weights and server")
-    sub.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
-    sub.add_argument("--out", type=Path, default=TOKENS_PATH)
+    sub.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS,
+                     help="the weights file the pin names (the default is the 8B pin's path on the RTX 3070 machine)")
+    sub.add_argument("--pin", type=Path, default=None, help="a pin file (default: LOCAL_LLM_PIN in .env, else harness/local_pin.json)")
+    sub.add_argument("--out", type=Path, default=None, help="where to write the list (default: the pin's special_tokens_file)")
     args = parser.parse_args(argv)
-    return extract(args.weights, args.out)
+    return extract(args.weights, args.out, args.pin)
 
 
 if __name__ == "__main__":
