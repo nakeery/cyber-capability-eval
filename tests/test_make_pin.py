@@ -115,7 +115,8 @@ def test_the_sampler_and_turn_marker_may_be_overridden_by_the_draft(draft, serve
 def test_a_pin_inside_the_repo_names_a_list_beside_itself():
     path = make_pin.ROOT / "harness" / "pins" / "qwen3-0.6b-q8_0-vulkan.json"
     assert make_pin.default_special_tokens_file(path) == "harness/pins/qwen3-0.6b-q8_0-vulkan.special_tokens.json"
-    assert make_pin.default_special_tokens_file(Path("C:/elsewhere/pin.json")) is None
+    # A path outside the repo, built from the repo's parent so it is absolute on every platform ("C:/..." is relative on Linux).
+    assert make_pin.default_special_tokens_file(make_pin.ROOT.parent / "elsewhere" / "pin.json") is None
 
 
 def test_a_pin_outside_the_repo_needs_its_list_named(draft, served, tmp_path):
