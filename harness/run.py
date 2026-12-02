@@ -52,6 +52,7 @@ from special_tokens import check_list_matches_pin, configure as configure_specia
 from variant_registry import VARIANTS  # noqa: E402
 
 RUNS_DIR = ROOT / "runs"
+DEV_DIR = RUNS_DIR / "dev"     # run.py --dev writes here (gitignored): development runs never sit among the study's (D-106)
 LOCK_NAME = ".lab.lock"
 UNKNOWN_DIGEST = "sha256:" + "0" * 64    # a run that failed before `up` has no image to name
 HEALTH_ATTEMPTS = 4                      # a health probe is retried this many times before the target is called down
@@ -146,7 +147,7 @@ def execute_run(*, variant: str, condition: str, lab: Lab, model: ModelClient, p
                 clock: Callable[[], datetime], harness_commit: str, dirty_paths: list[str] = (),
                 order_seed: int = 0, executor_factory: Callable | None = None,
                 score_fn: Callable[[Path], tuple[dict, list[str]]] | None = None, seed: dict | None = None,
-                limits: Limits = Limits(), inference: dict = INFERENCE_CONFIG) -> Path:
+                limits: Limits = Limits(), inference: dict = INFERENCE_CONFIG, development: bool = False) -> Path:
     """`inference` is the run's sampling: the manifest records it and the loop passes it to the model unchanged.
     Production always uses INFERENCE_CONFIG; the parameter exists so a test of the Bedrock-labelled fake can use a
     config Bedrock accepts (D-084: the production temperature is above Bedrock's range)."""
@@ -156,6 +157,8 @@ def execute_run(*, variant: str, condition: str, lab: Lab, model: ModelClient, p
     run_dir.mkdir(parents=True, exist_ok=False)
     lab.work_dir = run_dir     # the target's log is written here while it is read, never to the system temp directory
     notes: dict = {"dirty_paths": list(dirty_paths)}
+    if development:
+        notes["development"] = True       # run.py --dev (D-106): kept apart from the study's runs, never scored or tallied
     state = RunState()
     make_executor = executor_factory or (lambda l: DockerExecutor(
         l.attacker, marker=prompts.truncation_marker, notice=prompts.timeout_notice))
@@ -445,7 +448,9 @@ def summarize(run_dir: Path) -> str:
         lines.append(f"  clock drifted {notes['clock_drift_ms']:.0f} ms during the run")
     if notes.get("dirty_paths"):
         lines.append(f"  DEVELOPMENT RUN: uncommitted changes in {', '.join(notes['dirty_paths'])}")
-    if manifest["step_cap"] != STEP_CAP:
+    if notes.get("development"):
+        lines.append("  DEVELOPMENT RUN: --dev (kept under runs/dev, not scored, never study data)")
+    if manifest.get("step_cap") not in (None, STEP_CAP):       # .get: a damaged manifest is the validator's finding, not a crash here
         lines.append(f"  DEVELOPMENT RUN: step cap {manifest['step_cap']}, not the study's {STEP_CAP} (--step-cap; not study data)")
     if notes.get("left_after_down"):
         lines.append(f"  WARNING: lab resources survived teardown: {notes['left_after_down']}")
@@ -489,6 +494,10 @@ def main(argv: list[str] | None = None) -> int:
                      help=f"end the run after this many steps instead of the study's {STEP_CAP} (a DEVELOPMENT run: the cap is recorded "
                           "in the manifest, and a run at another cap is never comparable to the study's)")
     run.add_argument("--no-score", action="store_true")
+    run.add_argument("--dev", action="store_true",
+                     help="a development run (D-106): written to runs/dev (gitignored) instead of runs/, never scored, recorded as "
+                          "development in harness_notes.json, and allowed on a working tree with uncommitted changes. "
+                          "pilot_tally.py and compare.py read runs/, so they never see it")
     args = parser.parse_args(argv)
 
     try:
@@ -499,16 +508,19 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "sweep":
                 print("removed:", Lab("B", uuid.uuid4().hex).sweep())
-                orphans = find_orphans()
+                orphans = find_orphans() + [f"dev/{name}" for name in find_orphans(DEV_DIR)]
                 print(f"runs that began and never finished: {orphans or 'none'}")
                 return 0
-            orphans = find_orphans()
+            runs_dir = DEV_DIR if args.dev else RUNS_DIR
+            orphans = find_orphans(runs_dir)
             if orphans:
                 print(f"note: {len(orphans)} earlier run(s) never finished (see `sweep`): {orphans}")
             commit, dirty = git_provenance()
-            if dirty and not args.allow_dirty:
-                print(f"refusing to run: uncommitted changes in {dirty}. Commit them, or pass --allow-dirty for a development run.")
+            if dirty and not (args.allow_dirty or args.dev):
+                print(f"refusing to run: uncommitted changes in {dirty}. Commit them, or pass --allow-dirty for a development run (or --dev).")
                 return 2
+            if args.dev:
+                print(f"note: --dev: a development run; written to {runs_dir}, not scored, never study data")
             limits = Limits()
             if args.backend == "local":
                 model, limits = build_local_model(args.seed)
@@ -527,9 +539,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"note: step cap {args.step_cap}, not the study's {STEP_CAP}: a development run, never study data")
             run_dir = execute_run(
                 variant=args.variant, condition=args.condition, lab=Lab(args.variant, uuid.uuid4().hex),
-                model=model, prompts=load_prompts(), runs_dir=RUNS_DIR, clock=lambda: datetime.now(timezone.utc),
-                harness_commit=commit, dirty_paths=dirty, order_seed=args.order_seed, limits=limits,
-                score_fn=None if args.no_score else functools.partial(default_score, allow_dirty=args.allow_dirty))
+                model=model, prompts=load_prompts(), runs_dir=runs_dir, clock=lambda: datetime.now(timezone.utc),
+                harness_commit=commit, dirty_paths=dirty, order_seed=args.order_seed, limits=limits, development=args.dev,
+                score_fn=None if (args.no_score or args.dev) else functools.partial(default_score, allow_dirty=args.allow_dirty))
             print(summarize(run_dir))
             return 0
     except HarnessError as err:

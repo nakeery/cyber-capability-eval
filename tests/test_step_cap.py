@@ -18,7 +18,7 @@ def cli(monkeypatch, tmp_path):
     """run.main with everything outside argument handling replaced: the lock, git, the model, the lab and the run itself."""
     seen = {}
     monkeypatch.setattr(run, "run_lock", lambda: contextlib.nullcontext())
-    monkeypatch.setattr(run, "find_orphans", lambda: [])
+    monkeypatch.setattr(run, "find_orphans", lambda runs_dir=run.RUNS_DIR: [])
     monkeypatch.setattr(run, "git_provenance", lambda: ("a" * 40, []))
     monkeypatch.setattr(run, "build_local_model", lambda seed: (object(), Limits(context_ceiling=1234)))
     monkeypatch.setattr(run, "Lab", lambda *a, **k: object())

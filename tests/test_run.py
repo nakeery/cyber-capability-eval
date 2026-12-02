@@ -104,7 +104,7 @@ class FakeLab:
 
 
 def make(tmp_path, script, *, variant="B", condition="no_hint", lab_kwargs=None, results=None, seed=None, prompts=PROMPTS,
-         score_fn=None, dirty=(), exec_seconds=0.0, latency=0.0, executor=None, limits=None):
+         score_fn=None, dirty=(), exec_seconds=0.0, latency=0.0, executor=None, limits=None, development=False):
     clock = FakeClock()
     lab = FakeLab(clock, run_dir=tmp_path, **(lab_kwargs or {}))
     model = FakeModel(script, clock, latency)
@@ -115,7 +115,8 @@ def make(tmp_path, script, *, variant="B", condition="no_hint", lab_kwargs=None,
         executor_factory=lambda _lab: executor or FakeExecutor(clock, results, exec_seconds),
         # D-083's production default is 4; most of these tests use a bare text_reply() just to end the
         # script cleanly, written before the nudge existed. A test actually about it passes its own.
-        limits=limits if limits is not None else Limits(text_only_limit=1), inference=BEDROCK_INFERENCE)
+        limits=limits if limits is not None else Limits(text_only_limit=1), inference=BEDROCK_INFERENCE,
+        development=development)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     notes = json.loads((run_dir / "harness_notes.json").read_text(encoding="utf-8"))
     steps = [json.loads(line) for line in (run_dir / "steps.jsonl").read_text(encoding="utf-8").splitlines() if line]
