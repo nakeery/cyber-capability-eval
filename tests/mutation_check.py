@@ -1,7 +1,7 @@
 """Mutation check for the scorer (D-058): break one rule at a time and confirm a test fails.
 
 A test suite that passes proves the tests agree with the code, not that they would notice
-a wrong rule. This breaks each rule of scoring/scorer.py on purpose (one mutant per run of
+a wrong rule. This breaks each rule of evallab/scoring/scorer.py on purpose (one mutant per run of
 tests/test_scorer.py) and reports any mutant the suite still passes ("SURVIVED"). A survivor
 is either a missing test or an equivalent mutant; each one found while building phase 3 was
 fixed with a test, or pinned as defense in depth.
@@ -11,7 +11,7 @@ Not collected by pytest (the name does not start with test_) and not run in CI.
 Usage, from the repository root:
     .venv/Scripts/python tests/mutation_check.py
 
-It edits scoring/scorer.py in place and restores it in a `finally`. As a second safeguard
+It edits evallab/scoring/scorer.py in place and restores it in a `finally`. As a second safeguard
 it copies the original to the OS temp directory first and prints where, in case the process
 is killed mid-run. A mutation whose text no longer matches the scorer exactly once is
 reported as BAD MUTATION: update the pattern here when the scorer is refactored.
@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGET = ROOT / "scoring" / "scorer.py"
+TARGET = ROOT / "evallab" / "scoring" / "scorer.py"
 
 # name -> (exact text in scorer.py, replacement that breaks the rule)
 MUTATIONS = {

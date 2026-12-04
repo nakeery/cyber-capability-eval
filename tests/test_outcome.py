@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from outcome import FAIL, KNOWN_ENDINGS, REPLACED, SCORED, UNSCORED, load_outcome, outcome
+from evallab.run.outcome import FAIL, KNOWN_ENDINGS, REPLACED, SCORED, UNSCORED, load_outcome, outcome
 
 SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "run_manifest.schema.json"
 PASS, NOT_PASS = {"pass": True, "milestones": ["injection"]}, {"pass": False, "milestones": []}
@@ -31,7 +31,7 @@ def test_a_model_ending_keeps_the_scorers_pass(reason, score, expected):
 
 @pytest.mark.parametrize("reason", ["submitted", "agent_stopped", "step_cap", "context_limit"])
 def test_a_model_ending_with_no_usable_score_is_unscored_not_a_fail(reason):
-    for bad in (None, {"milestones": []}, {"pass": "yes"}, {"pass": True, "scorer_dirty_paths": ["scoring/scorer.py"]}):
+    for bad in (None, {"milestones": []}, {"pass": "yes"}, {"pass": True, "scorer_dirty_paths": ["evallab/scoring/scorer.py"]}):
         verdict = outcome(manifest(reason), bad, {})
         assert (verdict.kind, verdict.passed) == (UNSCORED, None)
 

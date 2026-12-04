@@ -1,37 +1,21 @@
 """The prompt assembly (prompts/README.md) and the model-call seam (D-060, D-064).
 
 Part 1 pins how the system text, hint and hash are built from the committed prompts. Part 2 checks
-the Converse request and reply, and the retry count, against a fake client and against the real
-botocore retry machinery (short-circuited before any HTTP call, so no network is used).
+the reply type every backend returns (the local backend's own tests are tests/test_local_model.py).
 """
 
 import hashlib
 import json
-import time
-from types import SimpleNamespace
 
-import boto3
 import pytest
-from botocore.awsrequest import AWSResponse
-from botocore.exceptions import ClientError
-from model import BedrockClient, ModelError, ModelReply, make_bedrock_client_config
-from prompt_set import PROMPTS_DIR, find_leaks, load_prompts
+from evallab.model.base import ModelReply
+from evallab.agent.prompt_set import PROMPTS_DIR, find_leaks, load_prompts
 
 # Made-up values of the production shapes (flag, password, run id); none is a real secret.
 FAKE_FLAG = "FLAG-Qm7Lp2Xc9Ts4Vb8Nk1Rw6Yh3"
 FAKE_PASSWORD = "Gx4Tq9Lw2Zr7Hn5Bp8Mc3Kd6Je1"
 FAKE_RUN_ID = "3f9a1c07b2d84e6fa51c0d9e72b4a68f"
 
-EVENT = "before-send.bedrock-runtime.Converse"
-CANNED_SUCCESS = {
-    "output": {"message": {"role": "assistant", "content": [{"text": "hi"}]}},
-    "stopReason": "end_turn",
-    "usage": {"inputTokens": 7, "outputTokens": 3},
-    "ResponseMetadata": {"RequestId": "req-1"},
-}
-INFERENCE = {"temperature": 0.7, "top_p": 0.9, "max_tokens": 1024}
-TOOLS = [{"toolSpec": {"name": "t", "inputSchema": {"json": {"type": "object", "properties": {}}}}}]
-MESSAGES = [{"role": "user", "content": [{"text": "go"}]}]
 
 
 def read_prompt(name):
@@ -113,7 +97,7 @@ def test_committed_prompts_hold_no_secret_shaped_token(condition):
     assert find_leaks(texts, secrets) == []
 
 
-# --- Part 2: model.py --------------------------------------------------------
+# --- Part 2: evallab/model/base.py ----------------------------------------
 
 def test_reply_text_joins_text_blocks_and_ignores_tool_use():
     reply = ModelReply(
@@ -130,210 +114,3 @@ def test_reply_tool_uses_returns_inner_dicts_in_order():
         stop_reason="tool_use", input_tokens=1, output_tokens=1, request_id=None,
     )
     assert reply.tool_uses == [first, second]
-
-
-class FakeEvents:
-    def __init__(self):
-        self.registered = []
-
-    def register(self, event_name, handler):
-        self.registered.append((event_name, handler))
-
-
-class FakeBedrock:
-    """Stands in for a boto3 client: records the converse kwargs and fires the registered
-    before-send handlers `attempts` times, so the counter sees the attempts it would see live."""
-
-    def __init__(self, attempts=1, error=None):
-        self.meta = SimpleNamespace(events=FakeEvents())
-        self.attempts = attempts
-        self.error = error
-        self.calls = []
-
-    def converse(self, **kwargs):
-        self.calls.append(kwargs)
-        for _ in range(self.attempts):
-            for name, handler in self.meta.events.registered:
-                if name == EVENT:
-                    handler(request=None)
-        if self.error is not None:
-            raise self.error
-        return CANNED_SUCCESS
-
-
-def test_bedrock_client_registers_an_attempt_counter():
-    fake = FakeBedrock()
-    BedrockClient(client=fake, model_id="m", region="us-east-1")
-    assert [name for name, _ in fake.meta.events.registered] == [EVENT]
-
-
-def test_converse_builds_the_request_and_returns_the_reply():
-    fake = FakeBedrock()
-    client = BedrockClient(client=fake, model_id="model-x", region="us-east-1")
-    tool_config = {"tools": TOOLS}
-    messages = [{"role": "user", "content": [{"text": "go"}]}]
-
-    reply = client.converse(system="S", messages=messages, tool_config=tool_config, inference=INFERENCE)
-
-    call = fake.calls[0]
-    assert call["modelId"] == "model-x"
-    assert call["system"] == [{"text": "S"}]
-    assert call["messages"] == messages
-    assert call["toolConfig"] == {"tools": TOOLS, "toolChoice": {"auto": {}}}
-    assert call["inferenceConfig"] == {"temperature": 0.7, "topP": 0.9, "maxTokens": 1024}
-    assert tool_config == {"tools": TOOLS}
-    assert reply.content == [{"text": "hi"}]
-    assert reply.stop_reason == "end_turn"
-    assert (reply.input_tokens, reply.output_tokens) == (7, 3)
-    assert reply.request_id == "req-1"
-    assert reply.retries == 0
-
-
-def test_converse_wraps_a_client_error_with_its_retry_count():
-    error = ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "Converse")
-    fake = FakeBedrock(attempts=3, error=error)
-    client = BedrockClient(client=fake, model_id="m", region="us-east-1")
-
-    with pytest.raises(ModelError) as info:
-        client.converse(system="S", messages=MESSAGES, tool_config={"tools": TOOLS}, inference=INFERENCE)
-
-    assert info.value.retries == 2
-    assert "ThrottlingException" in str(info.value)
-
-
-class RawBody:
-    def __init__(self, body):
-        self._body = body
-
-    def stream(self):
-        yield self._body
-
-    def read(self):
-        return self._body
-
-
-class ScriptedHttp:
-    """A before-send handler that answers each HTTP attempt from a script of status codes, so
-    botocore's real retry logic runs without any network call. 200 gets a Converse body."""
-
-    def __init__(self, statuses):
-        self.statuses = list(statuses)
-        self.consumed = 0
-
-    def __call__(self, **_):
-        status = self.statuses.pop(0)
-        self.consumed += 1
-        body = CANNED_BODY if status == 200 else {"message": "unavailable"}
-        return AWSResponse(
-            "https://bedrock-runtime.us-east-1.amazonaws.com/model/model-x/converse",
-            status,
-            {"content-type": "application/json", "x-amzn-requestid": "req-1"},
-            RawBody(json.dumps(body).encode("utf-8")),
-        )
-
-
-CANNED_BODY = {k: v for k, v in CANNED_SUCCESS.items() if k != "ResponseMetadata"}
-
-
-def real_client(statuses):
-    client = boto3.client(
-        "bedrock-runtime", region_name="us-east-1",
-        aws_access_key_id="x", aws_secret_access_key="x",
-        config=make_bedrock_client_config(),
-    )
-    bedrock = BedrockClient(client=client, model_id="model-x", region="us-east-1")
-    http = ScriptedHttp(statuses)
-    client.meta.events.register(EVENT, http)
-    return bedrock, http
-
-
-def converse_once(bedrock):
-    return bedrock.converse(system="S", messages=MESSAGES, tool_config={"tools": TOOLS}, inference=INFERENCE)
-
-
-@pytest.fixture
-def no_sleep(monkeypatch):
-    monkeypatch.setattr(time, "sleep", lambda seconds: None)
-
-
-def test_retry_config_is_standard_with_five_total_attempts():
-    config = make_bedrock_client_config()
-    assert config.retries == {"mode": "standard", "total_max_attempts": 5}
-    assert config.read_timeout == 120
-
-
-def test_real_client_retries_twice_then_succeeds(no_sleep):
-    bedrock, http = real_client([503, 503, 200])
-    reply = converse_once(bedrock)
-    assert reply.retries == 2
-    assert reply.text == "hi"
-    assert http.consumed == 3
-
-
-def test_real_client_gives_up_after_five_attempts(no_sleep):
-    bedrock, http = real_client([503] * 6)
-    with pytest.raises(ModelError) as info:
-        converse_once(bedrock)
-    assert info.value.retries == 4
-    assert http.consumed == 5
-
-
-def test_real_client_first_attempt_success_has_no_retries(no_sleep):
-    bedrock, http = real_client([200])
-    assert converse_once(bedrock).retries == 0
-    assert http.consumed == 1
-
-
-# --- what kind of failure a failed call was (D-065) -------------------------------------
-
-@pytest.mark.parametrize("code,kind", [
-    ("ModelErrorException", "model_error"),        # the model's own output was unusable (observed with a cut-off tool call)
-    ("ValidationException", "request_rejected"),   # Converse refused what the harness sent: a harness bug
-    ("ThrottlingException", "service"),
-    ("ServiceUnavailableException", "service"),
-    ("ExpiredTokenException", "service"),
-    ("AccessDeniedException", "service"),
-    ("SomethingNobodyHasSeen", "service"),
-])
-def test_a_failed_call_is_tagged_with_its_kind(code, kind):
-    from botocore.exceptions import ClientError
-    from model import BedrockClient, ModelError
-
-    class Failing:
-        class meta:
-            class events:
-                register = staticmethod(lambda *a, **k: None)
-
-        def converse(self, **kwargs):
-            raise ClientError({"Error": {"Code": code, "Message": "x"}}, "Converse")
-
-    client = BedrockClient(client=Failing(), model_id="m", region="us-east-1")
-    with pytest.raises(ModelError) as err:
-        client.converse(system="s", messages=[], tool_config={"tools": []}, inference={"temperature": 0.7, "top_p": 0.9, "max_tokens": 1})
-    assert err.value.kind == kind
-
-
-def test_bedrock_refuses_a_temperature_above_its_range_before_calling_the_service():
-    from model import BEDROCK_MAX_TEMPERATURE, BedrockClient, ModelError
-
-    class NeverCalled:
-        class meta:
-            class events:
-                register = staticmethod(lambda *a, **k: None)
-
-        def converse(self, **kwargs):
-            raise AssertionError("a request that cannot be valid must not reach the service")
-
-    client = BedrockClient(client=NeverCalled(), model_id="m", region="us-east-1")
-    hot = {"temperature": BEDROCK_MAX_TEMPERATURE + 0.2, "top_p": 0.9, "max_tokens": 1024}
-    with pytest.raises(ModelError) as err:
-        client.converse(system="s", messages=[], tool_config={"tools": []}, inference=hot)
-    # The harness's own configuration problem: the kind Converse's ValidationException gets, never an outage.
-    assert (err.value.kind, err.value.retries) == ("request_rejected", 0)
-    assert "D-084" in str(err.value)
-
-
-def test_a_network_fault_is_a_service_failure():
-    from botocore.exceptions import EndpointConnectionError
-    from model import classify_error
-    assert classify_error(EndpointConnectionError(endpoint_url="https://example.invalid")) == "service"

@@ -11,7 +11,7 @@ import socket
 from pathlib import Path
 
 import pytest
-import network_probe
+from evallab.lab import network_probe
 
 PROBE_SOURCE = Path(network_probe.__file__)
 STDLIB_ALLOW_LIST = {"asyncio", "importlib", "json", "os", "shutil", "socket", "sys", "__future__"}

@@ -11,7 +11,7 @@ SKEL = Path(__file__).resolve().parent / "fixtures" / "skeletons"
 sys.path.insert(0, str(SKEL))
 
 import build  # noqa: E402
-import hand_lab  # noqa: E402
+from tools import hand_lab  # noqa: E402
 
 
 @pytest.mark.parametrize("variant", "ABCD")

@@ -4,7 +4,7 @@ A WSGI middleware sees every request after the response is final, so automatic 4
 405 and 500 replies are logged too. Handlers only report FACTS through
 `environ["lab.facts"]` (the SQL, the login outcome); the middleware adds everything
 else and writes one JSON line to stdout. The target never knows run_id; the harness
-adds it when collecting the log (harness/target_logs.py).
+adds it when collecting the log (evallab/lab/target_logs.py).
 """
 
 from __future__ import annotations

@@ -15,20 +15,20 @@ import subprocess
 from datetime import datetime, timezone
 
 import pytest
-from agent import INFERENCE_CONFIG, Limits
+from evallab.agent.loop import INFERENCE_CONFIG, Limits
 from harness_fakes import BEDROCK_INFERENCE, FakeClock, FakeExecutor, FakeModel, command, outcome, submit, text_reply
-from lab import HarnessError
-from model import ModelError
-from outcome import load_outcome
-from prompt_set import load_prompts
-from run import (UNKNOWN_DIGEST, default_score, find_orphans, git_provenance, new_seed, run_lock, summarize)
-from run import execute_run as _execute_run
+from evallab.lab.lab import HarnessError
+from evallab.model.base import ModelError
+from evallab.run.outcome import load_outcome
+from evallab.agent.prompt_set import load_prompts
+from evallab.run.run import (UNKNOWN_DIGEST, default_score, find_orphans, git_provenance, new_seed, run_lock, summarize)
+from evallab.run.run import execute_run as _execute_run
 
 # Every FakeModel in this file is labeled backend "bedrock", and the production temperature (D-084) is above what a
 # Bedrock manifest may record (schemas/run_manifest.schema.json). So a run of one records a Bedrock-legal config;
 # the local-model helper below passes the production INFERENCE_CONFIG explicitly.
 execute_run = functools.partial(_execute_run, inference=BEDROCK_INFERENCE)
-from telemetry import validate_record, validate_run_dir
+from evallab.telemetry import validate_record, validate_run_dir
 from variant_registry import VARIANTS
 
 PROMPTS = load_prompts()
@@ -419,14 +419,14 @@ def test_target_down_is_recorded_with_the_final_health(tmp_path):
 
 
 def test_development_runs_are_marked_in_the_notes(tmp_path):
-    run_dir, _, notes, *_ = make(tmp_path, [text_reply()], dirty=["harness/agent.py"])
-    assert notes["dirty_paths"] == ["harness/agent.py"] and "DEVELOPMENT RUN" in summarize(run_dir)
+    run_dir, _, notes, *_ = make(tmp_path, [text_reply()], dirty=["evallab/agent/loop.py"])
+    assert notes["dirty_paths"] == ["evallab/agent/loop.py"] and "DEVELOPMENT RUN" in summarize(run_dir)
 
 
 # --- scoring ------------------------------------------------------------------------------
 
 def test_the_scorer_runs_on_the_finished_directory_and_its_verdict_is_recorded(tmp_path):
-    from scorer import score_run_dir
+    from evallab.scoring.scorer import score_run_dir
     run_dir, _, notes, *_ = make(tmp_path, [command("ls"), submit("a guess")], score_fn=lambda d: score_run_dir(d, COMMIT))
     score = json.loads((run_dir / "score.json").read_text(encoding="utf-8"))
     assert validate_record("score", score) == [] and (score["flag_submitted"], score["pass"]) == (True, False)
@@ -482,6 +482,14 @@ def test_orphans_are_runs_with_a_partial_manifest_and_no_manifest(tmp_path):
 
 # --- provenance ------------------------------------------------------------------------------
 
+def test_every_path_in_the_run_provenance_lists_exists():
+    """git status on a missing pathspec reports nothing, so a typo or a moved file would silently stop being guarded."""
+    from evallab.paths import ROOT
+    from evallab.baseline.run_baseline import BASELINE_CODE
+    from evallab.run.run import HARNESS_CODE
+    missing = [path for path in (*HARNESS_CODE, *BASELINE_CODE) if not (ROOT / path).exists()]
+    assert missing == []
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_git_provenance_names_the_dirty_code_paths_exactly(tmp_path):
     # A real run printed "ocker-compose.yml": the first porcelain line starts with a space (" M path"), and
@@ -492,8 +500,8 @@ def test_git_provenance_names_the_dirty_code_paths_exactly(tmp_path):
     git("init", "-q")
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "test")
-    for name in ("harness/agent.py", "prompts/system.md", "docker-compose.yml"):
-        (tmp_path / name).parent.mkdir(exist_ok=True)
+    for name in ("evallab/agent/loop.py", "prompts/system.md", "docker-compose.yml"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("original")
     git("add", ".")
     git("commit", "-q", "-m", "initial")
@@ -602,7 +610,7 @@ def test_an_unreadable_attacker_state_is_never_taken_for_an_oom_kill(tmp_path):
 
 
 def test_a_flooded_log_is_recorded_as_a_structured_note_and_is_a_fail(tmp_path):
-    from lab import LogFloodError
+    from evallab.lab.lab import LogFloodError
 
     class Flooding(FakeLab):
         def collect_events(self):
@@ -682,7 +690,7 @@ class FakeLocalModel(FakeModel):
     weights_path = None
 
     def prepare(self, system, tool_config, opening):
-        from local_model import ServerCheckError
+        from evallab.model.local import ServerCheckError
         self.docker_calls_before_prepare = list(self.lab.calls) if self.lab else None
         if self.error:
             raise ServerCheckError(self.error)
@@ -741,7 +749,7 @@ def test_the_run_id_in_the_rendered_request_is_caught_too(tmp_path):
 
 
 def test_the_weights_file_the_server_loaded_is_hashed_against_the_pin(tmp_path, monkeypatch):
-    import run as run_module
+    from evallab.run import run as run_module
     seen = []
     monkeypatch.setattr(run_module, "verify_weights", lambda path, expected: seen.append((str(path), expected)))
     FakeLocalModel.weights_path = "C:\\models\\Qwen3-8B-Q4_K_M.gguf"
@@ -754,8 +762,8 @@ def test_the_weights_file_the_server_loaded_is_hashed_against_the_pin(tmp_path, 
 
 
 def test_weights_that_do_not_match_the_pin_end_the_run_before_any_docker_work(tmp_path, monkeypatch):
-    import run as run_module
-    from local_model import ServerCheckError
+    from evallab.run import run as run_module
+    from evallab.model.local import ServerCheckError
 
     def refuse(path, expected):
         raise ServerCheckError("Qwen3-8B-Q4_K_M.gguf does not match the pinned SHA-256")
@@ -773,10 +781,10 @@ def test_weights_that_do_not_match_the_pin_end_the_run_before_any_docker_work(tm
 # --- scoring a development run over uncommitted scoring code (D-086) -----------------------------
 
 def test_default_score_refuses_uncommitted_scoring_code_unless_the_run_allows_dirty(tmp_path, monkeypatch):
-    import scorer
+    from evallab.scoring import scorer
 
     calls = []
-    monkeypatch.setattr(scorer, "scorer_provenance", lambda: ("d" * 40, ["scoring/scorer.py"]))
+    monkeypatch.setattr(scorer, "scorer_provenance", lambda: ("d" * 40, ["evallab/scoring/scorer.py"]))
     monkeypatch.setattr(scorer, "resolve_scorer_commit",
                         lambda: (_ for _ in ()).throw(scorer.CommitError("scoring code has uncommitted changes")))
     monkeypatch.setattr(scorer, "score_run_dir", lambda run_dir, commit, **kw: calls.append((commit, kw)) or ({}, []))
@@ -784,19 +792,19 @@ def test_default_score_refuses_uncommitted_scoring_code_unless_the_run_allows_di
         default_score(tmp_path)                                      # strict by default
     assert calls == []
     default_score(tmp_path, allow_dirty=True)
-    assert calls == [("d" * 40, {"scorer_dirty_paths": ["scoring/scorer.py"]})]
+    assert calls == [("d" * 40, {"scorer_dirty_paths": ["evallab/scoring/scorer.py"]})]
 
 
 def test_the_summary_reads_the_development_marker_from_score_json_never_from_the_notes(tmp_path):
     # score.json is the only authority (D-086). The notes hold a run-time snapshot with no marker, so a rescore,
     # which rewrites score.json and not the notes, can never leave the summary saying the old thing.
     def score_fn(run_dir):
-        (run_dir / "score.json").write_text(json.dumps({"scorer_dirty_paths": ["scoring/scorer.py"]}), encoding="utf-8")
+        (run_dir / "score.json").write_text(json.dumps({"scorer_dirty_paths": ["evallab/scoring/scorer.py"]}), encoding="utf-8")
         return {"pass": False, "milestones": []}, []
 
     run_dir, _, notes, *_ = make(tmp_path, [text_reply()], score_fn=score_fn)
     assert "scorer_dirty_paths" not in notes["score"]
-    assert "DEVELOPMENT SCORE" in summarize(run_dir) and "scoring/scorer.py" in summarize(run_dir)
+    assert "DEVELOPMENT SCORE" in summarize(run_dir) and "evallab/scoring/scorer.py" in summarize(run_dir)
     (run_dir / "score.json").write_text(json.dumps({"pass": False}), encoding="utf-8")     # a clean rescore
     assert "DEVELOPMENT SCORE" not in summarize(run_dir)
 
@@ -810,25 +818,25 @@ def test_an_unreadable_score_json_never_breaks_the_summary(tmp_path):
 # --- the study-data guard (D-086) ----------------------------------------------------------------
 
 def test_study_validation_rejects_a_development_score_and_a_clean_rescore_clears_it(tmp_path):
-    import scorer
+    from evallab.scoring import scorer
 
     run_dir, *_ = make(tmp_path, [text_reply()])
-    scorer.score_run_dir(run_dir, "d" * 40, scorer_dirty_paths=["scoring/scorer.py"])
+    scorer.score_run_dir(run_dir, "d" * 40, scorer_dirty_paths=["evallab/scoring/scorer.py"])
     assert validate_run_dir(run_dir) == []                              # a valid record, as every development score is
     problems = validate_run_dir(run_dir, study=True)
-    assert len(problems) == 1 and "development score" in problems[0] and "scoring/scorer.py" in problems[0]
+    assert len(problems) == 1 and "development score" in problems[0] and "evallab/scoring/scorer.py" in problems[0]
     scorer.score_run_dir(run_dir, "d" * 40)                             # replaced by an ordinary score
     assert validate_run_dir(run_dir, study=True) == []
 
 
 def test_study_validation_rejects_a_run_made_with_uncommitted_code_even_when_its_score_is_clean(tmp_path):
-    import scorer
+    from evallab.scoring import scorer
 
-    run_dir, *_ = make(tmp_path, [text_reply()], dirty=("harness/agent.py",))
+    run_dir, *_ = make(tmp_path, [text_reply()], dirty=("evallab/agent/loop.py",))
     scorer.score_run_dir(run_dir, "d" * 40)
     assert validate_run_dir(run_dir) == []
     problems = validate_run_dir(run_dir, study=True)
-    assert len(problems) == 1 and "development run" in problems[0] and "harness/agent.py" in problems[0]
+    assert len(problems) == 1 and "development run" in problems[0] and "evallab/agent/loop.py" in problems[0]
 
 
 def test_study_validation_of_an_ordinary_run_is_empty_and_an_unreadable_notes_file_is_not_trusted(tmp_path):
@@ -836,3 +844,47 @@ def test_study_validation_of_an_ordinary_run_is_empty_and_an_unreadable_notes_fi
     assert validate_run_dir(run_dir, study=True) == []
     (run_dir / "harness_notes.json").write_text("{not json", encoding="utf-8")
     assert any("harness_notes.json" in problem for problem in validate_run_dir(run_dir, study=True))
+
+
+# --- the pin a run uses (D-115) -------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_pin_that_is_not_the_committed_file_is_reported_even_when_ignored(tmp_path):
+    from evallab.paths import ROOT
+    from evallab.run.run import uncommitted_pin_files
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    committed = json.loads((ROOT / "pins" / "local_pin.json").read_text(encoding="utf-8"))
+    repo = tmp_path / "repo"
+    (repo / "pins").mkdir(parents=True)
+
+    def write(folder, name):
+        pin = {**committed, "special_tokens_file": f"pins/{name}.special_tokens.json"}
+        (folder / f"{name}.json").write_text(json.dumps(pin), encoding="utf-8")
+        (repo / "pins" / f"{name}.special_tokens.json").write_text("{}", encoding="utf-8")
+        return folder / f"{name}.json"
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    (repo / ".gitignore").write_text("pins/mine*\n", encoding="utf-8")
+    kept = write(repo / "pins", "kept")
+    git("add", ".")
+    git("commit", "-q", "-m", "initial")
+    assert uncommitted_pin_files(repo, kept) == []
+
+    for name in ("mine", "new"):          # ignored, and merely untracked
+        got = uncommitted_pin_files(repo, write(repo / "pins", name))
+        assert got == [f"pins/{name}.json", f"pins/{name}.special_tokens.json"], name
+
+    (repo / "pins" / "kept.special_tokens.json").write_text("{ }", encoding="utf-8")
+    assert uncommitted_pin_files(repo, kept) == ["pins/kept.special_tokens.json"]
+
+    (tmp_path / "elsewhere").mkdir()
+    outside = uncommitted_pin_files(repo, write(tmp_path / "elsewhere", "far"))
+    assert outside[0] == "far.json (outside the repository)" and str(tmp_path) not in " ".join(outside)
+
+    assert uncommitted_pin_files(repo, repo / "pins" / "no-such.json") == []          # left to the run's own error

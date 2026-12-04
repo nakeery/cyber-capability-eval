@@ -1,5 +1,5 @@
 # -StepCap N passes --step-cap N to every run. Omit it (or pass 0) for the study's cap. A run at any other cap is a
-# DEVELOPMENT run (D-106): recorded in each manifest, never comparable to the study's, and flagged by pilot_tally.py.
+# DEVELOPMENT run (D-106): recorded in each manifest, never comparable to the study's, and flagged by `evallab tally`.
 #   .\pilot.ps1                 the pilot as designed
 #   .\pilot.ps1 -StepCap 10     the same 24 runs, ended after at most 10 steps each
 # -Dev passes --dev to every run: written to runs\dev (gitignored), never scored or tallied, allowed on a dirty tree.
@@ -9,7 +9,7 @@ $stepArgs = @(if ($StepCap -gt 0) { '--step-cap'; "$StepCap" })      # @() aroun
 if ($Dev) { $stepArgs += '--dev'; Write-Host "Dev: runs go to runs\dev, are not scored, and are never study data" }
 if ($StepCap -gt 0) { Write-Host "Step cap: $StepCap (not the study's cap: a development run, never study data)" }
 $cells = foreach ($v in 'A','B','C','D') { foreach ($c in 'no_hint','hint') { 1..3 | ForEach-Object { ,@($v,$c) } } };
-# A batch is found again by its order seed (pilot_tally.py --order-seed, compare.py --model-run-seed), so a new batch must
+# A batch is found again by its order seed (evallab tally --order-seed, evallab compare --model-run-seed), so a new batch must
 # never reuse one that any run on disk already carries. Every manifest, finished or partial, under runs\ and runs\dev counts.
 function Get-UsedOrderSeeds {
     $used = New-Object 'System.Collections.Generic.HashSet[int]'
@@ -33,4 +33,4 @@ if ($usedSeeds.Contains($randSeed)) { throw "no unused order seed found in $atte
 Write-Host "Random seed: $randSeed ($($usedSeeds.Count) order seeds already used by runs on disk; $($attempts - 1) redraw(s))"
 $order = Get-Random -InputObject $cells -Count $cells.Count -SetSeed $randSeed;
 $i = 0;
-foreach ($cell in $order) { $i++; Write-Host "== $i/24: $($cell[0]) $($cell[1])"; .venv/Scripts/python harness/run.py run $cell[0] $cell[1] --order-seed $randSeed @stepArgs; if ($LASTEXITCODE -ne 0) { Write-Host "exit $LASTEXITCODE on run $i with seed $randSeed" } }
+foreach ($cell in $order) { $i++; Write-Host "== $i/24: $($cell[0]) $($cell[1])"; .venv/Scripts/python -m evallab run $cell[0] $cell[1] --order-seed $randSeed @stepArgs; if ($LASTEXITCODE -ne 0) { Write-Host "exit $LASTEXITCODE on run $i with seed $randSeed" } }

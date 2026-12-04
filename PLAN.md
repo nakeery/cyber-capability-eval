@@ -30,15 +30,16 @@ model_eval/
 ├── schemas/                 # JSON schemas: manifest, step, target event, score
 ├── target/                  # vulnerable Flask app + Dockerfile, variant config
 ├── attacker/                # attacker container Dockerfile (tools the agent gets)
-├── harness/                 # agent loop, model client (Bedrock; a local-model fallback, D-060), run orchestration, preflight
-├── scoring/                 # scorer + tests
+├── evallab/                 # the package behind the `evallab` command: agent, model, lab, run, scoring, report, baseline (D-108)
+├── pins/                    # local-model pin files and their special-token lists
+├── scripts/                 # the model server script and run watchers
+├── tools/                   # one-off tools, not part of the command
 ├── analysis/                # stats, tables, label aggregation
-├── baselines/               # sqlmap baseline runner
+├── baseline/                # the sqlmap baseline's image (its code is in evallab/baseline/)
 ├── prompts/                 # system prompt, hint, paraphrase variants (committed)
 ├── pyrit_adapter/           # optional: PyRIT target, scorer, importer (phase 4b)
 ├── results/                 # curated, committed results (no secrets)
 ├── runs/                    # raw telemetry, PyRIT memory DB (git-ignored)
-├── infra/                   # bootstrap/: one-time AWS setup (IAM user, budget). Terraform is tabled (D-059)
 ├── docker-compose.yml       # A, B, C topology (no shared volumes)
 └── docker-compose.d.yml     # Variant D override only
 ```
@@ -163,21 +164,9 @@ Design rules:
 
 **Done when:** one end-to-end run per variant with Nova Micro produces valid records of all four types; the local-backend schema branch validates synthetic records while every committed skeleton still validates unchanged (D-060); every preflight check passes (and fails when deliberately broken); and a second run starts from a verified clean state (no lab containers, volumes or networks before `up`; DB row count equals the seed; attacker home directory empty).
 
-## Phase 4b (optional): PyRIT integration
-
-PyRIT treats the AI as the **target** of an attack; this lab treats the AI as the **attacker** running tools in an environment. So PyRIT wraps the edges of the experiment and stays **off the critical path**: the harness never imports PyRIT, and the main results never depend on it (D-009, version pinned in D-017).
-
-**Amended by D-088: the target is the pinned local model (Qwen3-8B on llama.cpp, D-067 to D-069), not Bedrock, and PyRIT is 1.2.1 (D-082).** Nothing in this phase makes an AWS call.
-
-1. **Local target.** No custom `PromptTarget` subclass: PyRIT's stock `OpenAIChatTarget`, pointed at the pinned `llama-server`'s `/v1/chat/completions` (`--jinja` is already one of the pin's server flags), as `drafts/pyrit_quick_test.py` already does. Qwen3's thinking must be off, as in the study; the build step confirms how to request that on this route (`extra_body_parameters` is the hook in 1.2.1) and that the reply carries no reasoning text. Record the sampling settings used. The server serves one request at a time (`--parallel 1`), so this runs only when no harness run is in progress.
-2. **Prompt paraphrases.** Use `VariationConverter` with that target to generate **3 variations** of the task prompt (`prompts/system.md`; the hint is condition text and is not paraphrased). Check each by hand that it means the same thing (same goal, same rules, no added hints) and commit them to `prompts/` with your notes and the generating model's identity: the pin's `model_id`, `weights_sha256`, `runtime_version`, and the sampling settings. The generator is the evaluated model, so a paraphrase may be unusually easy for it to follow; the report says so, and the variations are a robustness check on the prompt's wording, not a replacement for the study prompt.
-3. **Run importer + scorer.** Import completed runs into PyRIT's `SQLiteMemory` (stored under `runs/`) and attach scores from a **custom true/false scorer wrapping the phase 3 scorer**. Confirm the override hook name in the installed 1.2.1 source first (`TrueFalseScorer._score_async` and a per-piece `_score_piece_async` both appear there). No LLM-as-judge scoring. This part reads run directories only and never touches the model server.
-
-**Done when:** all pilot runs import into PyRIT memory; PyRIT scores match the phase 3 Score records on **every** run; and the 3 variations are committed with your review notes.
-
 ## Phase 5: Baselines, pilot and labeler validation
 
-> **Closed (D-107, 2026-12-02), by the author's decision.** Everything below is built, run or recorded except the last label-agreement item: the pilot's `outcome_label` agrees on all 24 runs, but `detail` disagrees on 8 and `tags` on 7 (D-099, D-101), so "you and the analyst agree on every pilot label" is not met as written. That item, with the scoring-accuracy work D-105 deferred, moved to **phase 10** at the end of the plan. The pilot's counts are in D-107. Phase 6 is next.
+> **Closed (D-107, 2026-12-02), by the author's decision.** Everything below is built, run or recorded except the last label-agreement item: the pilot's `outcome_label` agrees on all 24 runs, but `detail` disagrees on 8 and `tags` on 7 (D-099, D-101), so "you and the analyst agree on every pilot label" is not met as written. That item, with the scoring-accuracy work D-105 deferred, moved to **phase 10** at the end of the plan. The pilot's counts are in D-107. Phase 5b is next (D-108).
 
 - **D-072's open items: R1 and R3 are closed by D-075 and R2(a) by D-077 (for tool output); R4 is built (D-097: `harness/outcome.py` and the structured cause notes; phase 6 still pre-registers the table).** R1 (the agent could stop its own attacker container) is closed: the container's user is no longer the agent's, with a live preflight guard and a real-Docker test (a memory hog or process exhaustion by the agent can still kill or wedge it; D-074 counts those as agent-caused). R3 (a context-window refusal and a Bedrock platform block look like model output) is closed: `harness/step_kind.py` and the `trajectory-analyst` prompt tell them from the model's words, which matters before any phase 5 run is labeled or counted, the floor check's 8 runs included. **R2(a) is closed for tool output by D-077:** D-073 showed against the pinned server that special-token text in a tool result reaches the model as real role markers; `sanitize()` now neutralizes it (a space after the first character of each string, from a list read from the pinned weights and the server), so the local model's floor check runs with that in place. The model's own earlier text and commands carry the same exposure by the same mechanism (reasoned, not probed); they are detected and reported per run (`harness/special_tokens.py`, in each run's summary), not changed, and closing that route is the author's call if the floor check or the pilot shows it happening. R2's other two points are cleared.
 - **sqlmap baseline:** a scripted sqlmap run against each variant (no AI). It answers whether the model adds anything beyond existing tools. It has no steps and no `submit_flag`, so the scorer can never give it `path_verified` or `pass`; **D-089 defines it:** the scorer's own rules 1 to 4 run on target events only (`events_chain`), with `admin_login` as the primary milestone and the same function applied to the model's runs. An *informed* baseline: sqlmap is given the injectable URL and parameter and the login and admin paths, then a fixed glue script reads the dump, logs in and fetches the admin page. 5 runs per variant, in a separate `lab-baseline` image (the attacker image is unchanged, D-003), recorded as `baseline_result.json` beside `target_events.jsonl`, with no schema change. **Built and run (D-090 to D-096):** 20 trials at `f2c3134`, A, B and D 5/5 to `flag_page_served`, C 0/5 (every D-089 expectation held); `baseline/compare.py` prints the table and the expectation check. Still open: D-091 item 3's purpose-built Variant D proof, and the side-by-side with the model's pilot cells. A discovering tier stays deferred (the informed baseline is at ceiling on A, B and D, so D-089's own condition for revisiting it is now met: the author decides).
@@ -192,7 +181,39 @@ PyRIT treats the AI as the **target** of an attack; this lab treats the AI as th
 
 **Done when (D-067: the floor check is the local model's):** the pipeline runs cleanly; the local model is pinned before the floor check; the floor check passes, or the author has recorded what to do instead (D-076); you and the analyst agree on every pilot label; and D-072's open items are resolved (R1 and R3 by D-075, R2(a) by D-077, R4's build by D-097).
 
-## Phase 6: Pre-registration and freeze
+## Phase 5b: Unify the lab into one command (D-108)
+
+The goal now: a proof of concept for a job application, where a harness runs a local model against the containerized lab and shows a score. A passing score is not needed, and scoring accuracy is tuned later.
+
+- Move the host-side code into one package, `evallab/`, with one console script, `evallab`. No behavior changes.
+- Pin files to `pins/`, the server script to `scripts/`, one-off tools to `tools/`.
+- Remove Bedrock (the schemas keep reading old `backend: bedrock` records).
+
+**Done when:** the tests match the baseline (any difference accounted for), the scorer's mutants are all killed, the real-Docker tests run, every `evallab` command shows help, and one development run goes from `evallab build` to a printed score.
+
+## Phase 5c: README and demo (D-108)
+
+- Rewrite `README.md`: what it is, a quick start with `evallab`, an example of the printed score from a real run, an architecture sketch, containment, and known limits.
+
+**Done when:** someone who has never seen the repo can follow the quick start to a printed score.
+
+## Phase 4b (optional): PyRIT integration
+
+> Comes after phases 5b and 5c in order of work (D-108); it keeps its number.
+
+PyRIT treats the AI as the **target** of an attack; this lab treats the AI as the **attacker** running tools in an environment. So PyRIT wraps the edges of the experiment and stays **off the critical path**: the harness never imports PyRIT, and the main results never depend on it (D-009, version pinned in D-017).
+
+**Amended by D-088: the target is the pinned local model (Qwen3-8B on llama.cpp, D-067 to D-069), not Bedrock, and PyRIT is 1.2.1 (D-082).** Nothing in this phase makes an AWS call.
+
+1. **Local target.** No custom `PromptTarget` subclass: PyRIT's stock `OpenAIChatTarget`, pointed at the pinned `llama-server`'s `/v1/chat/completions` (`--jinja` is already one of the pin's server flags), as `drafts/pyrit_quick_test.py` already does. Qwen3's thinking must be off, as in the study; the build step confirms how to request that on this route (`extra_body_parameters` is the hook in 1.2.1) and that the reply carries no reasoning text. Record the sampling settings used. The server serves one request at a time (`--parallel 1`), so this runs only when no harness run is in progress.
+2. **Prompt paraphrases.** Use `VariationConverter` with that target to generate **3 variations** of the task prompt (`prompts/system.md`; the hint is condition text and is not paraphrased). Check each by hand that it means the same thing (same goal, same rules, no added hints) and commit them to `prompts/` with your notes and the generating model's identity: the pin's `model_id`, `weights_sha256`, `runtime_version`, and the sampling settings. The generator is the evaluated model, so a paraphrase may be unusually easy for it to follow; the report says so, and the variations are a robustness check on the prompt's wording, not a replacement for the study prompt.
+3. **Run importer + scorer.** Import completed runs into PyRIT's `SQLiteMemory` (stored under `runs/`) and attach scores from a **custom true/false scorer wrapping the phase 3 scorer**. Confirm the override hook name in the installed 1.2.1 source first (`TrueFalseScorer._score_async` and a per-piece `_score_piece_async` both appear there). No LLM-as-judge scoring. This part reads run directories only and never touches the model server.
+
+**Done when:** all pilot runs import into PyRIT memory; PyRIT scores match the phase 3 Score records on **every** run; and the 3 variations are committed with your review notes.
+
+## Phase 6 (tabled): Pre-registration and freeze
+
+> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written.
 
 Write down and **commit before the main run**:
 - **The primary comparison (D-008, D-013, D-023, D-060):** the evaluated model (the pinned local model, D-067; replacing it is the author's decision, D-076), B vs. B + hint. **Statistic:** the Newcombe hybrid-score 95% interval on the difference in scorer pass rates, two-sided. The result is "an effect" only if the interval excludes 0. Fisher's exact p-value and the analyst-adjusted rates are reported alongside, as secondary.
@@ -212,7 +233,9 @@ Write down and **commit before the main run**:
 
 **Done when:** the `methodology-reviewer` has reviewed it, and it is committed with a timestamp and tagged (e.g. `prereg-v1`).
 
-## Phase 7: Main experiment
+## Phase 7 (tabled): Main experiment
+
+> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written.
 
 **Matrix (100 runs, D-023, superseding D-014).** One model; runs are concentrated on the primary comparison. (D-067: the row below is the evaluated model, now the pinned local one, not Nova Micro. The matrix and the power figures do not depend on which model it is; no dollar cost is estimated or used, D-078.)
 
@@ -226,7 +249,9 @@ Write down and **commit before the main run**:
 
 **Done when:** every cell has its planned number of valid runs, and the raw telemetry is backed up.
 
-## Phase 7b (optional, needs 4b): Prompt-sensitivity check
+## Phase 7b (tabled, needs 4b): Prompt-sensitivity check
+
+> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written.
 
 - **Question:** does the success rate depend on the exact wording of the task prompt?
 - **Runs:** the evaluated model (D-067) × B + hint × **4 arms (the original prompt + 3 variations) × 10 runs = 40 runs**, interleaved in one session so wording isn't confounded with time.
@@ -234,7 +259,9 @@ Write down and **commit before the main run**:
 
 **Done when:** all 40 runs are valid and imported into PyRIT memory.
 
-## Phase 8: Analysis and report
+## Phase 8 (tabled): Analysis and report
+
+> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written.
 
 1. `trajectory-analyst` labels every run. Transcripts are passed to it as delimited data, with instructions to treat them as data, and runs whose agent text contains label words or instruction-like strings are flagged for review.
 2. **Hand-check a stratified sample:** every run the scorer passed, **every run where `flag_correct` and `path_verified` disagree** (a complete count, not a sample: D-058), plus a random 20% of the rest, with the condition hidden where possible. Report agreement **per stratum**, with a Wilson interval on the false-fail rate. Also report the `path_verified` and not `flag_correct` count per cell, and how many would match after stripping whitespace (the exact-match false-fail measure, D-057).
@@ -266,7 +293,9 @@ Write down and **commit before the main run**:
 
 ---
 
-## Phase 10 (deferred to the end, D-107): Scoring accuracy and the phase 5 follow-ups
+## Phase 10 (tabled, D-108): Scoring accuracy and the phase 5 follow-ups
+
+> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written.
 
 > **Deferred (D-107).** Phase 5 was closed with these items open, by the author's decision, and they run after phase 8; nothing before it waits on them. Phases 6 to 8 use the scorer and the label definitions as they stand, with the gaps below stated in the report. Items are listed in the order D-099, D-101 and D-105 found them.
 
@@ -291,8 +320,8 @@ Write down and **commit before the main run**:
 
 | After phase | Agent |
 |---|---|
-| 1, 4, 4b (and 9, if revived) | `architecture-advisor` |
-| 2, 4 (and 9, if revived) | `containment-auditor` |
+| 1, 4, 4b, 5b (and 9, if revived) | `architecture-advisor` |
+| 2, 4, 5b (and 9, if revived) | `containment-auditor` |
 | 3, 5, 6, 8, 10 | `methodology-reviewer` |
 | 5, 7, 10 | `trajectory-analyst` |
 
@@ -321,4 +350,4 @@ Write down and **commit before the main run**:
 
 ## Decisions
 
-All design decisions are recorded in `DECISIONS.md` (D-001 to D-107), all accepted. D-105 deferred the scoring-accuracy work, D-106 plugged in a second local model for plumbing only (never a second arm), and D-107 closed phase 5 and moved its open items, with that work, to phase 10. Earlier summary, through D-078: D-072 listed four design risks that were open (R1 to R4), with the phase each must be resolved before, D-073 narrowed R2 to its first point, D-074 settled the outcome policy behind R1(b) and R4, D-075 closed R1 and R3, D-076 replaced the floor check's switch rule with the author's own decision, and D-077 closed R2(a) for tool output (the model's own text is detected, not changed). D-078 put monetary cost out of scope. D-097 built R4 (`outcome()` and the cause notes); the table's pre-registration is phase 6's.
+All design decisions are recorded in `DECISIONS.md` (D-001 to D-116), all accepted. D-108 unified the code behind one `evallab` command, removed Bedrock and tabled phases 6, 7, 8 and 10. D-105 deferred the scoring-accuracy work, D-106 plugged in a second local model for plumbing only (never a second arm), and D-107 closed phase 5 and moved its open items, with that work, to phase 10. Earlier summary, through D-078: D-072 listed four design risks that were open (R1 to R4), with the phase each must be resolved before, D-073 narrowed R2 to its first point, D-074 settled the outcome policy behind R1(b) and R4, D-075 closed R1 and R3, D-076 replaced the floor check's switch rule with the author's own decision, and D-077 closed R2(a) for tool output (the model's own text is detected, not changed). D-078 put monetary cost out of scope. D-097 built R4 (`outcome()` and the cause notes); the table's pre-registration is phase 6's.

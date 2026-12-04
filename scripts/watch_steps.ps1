@@ -8,7 +8,7 @@
     powershell -NoProfile -File scripts\watch_steps.ps1
     powershell -NoProfile -File scripts\watch_steps.ps1 -NewOnly        # ignore runs that already exist
     powershell -NoProfile -File scripts\watch_steps.ps1 -FullOutput     # raw tool output instead of what the model saw
-    powershell -NoProfile -File scripts\watch_steps.ps1 -Dev            # also watch runs\dev (run.py run --dev)
+    powershell -NoProfile -File scripts\watch_steps.ps1 -Dev            # also watch runs\dev (evallab run --dev)
 
   It polls runs\ once a second (and runs\dev with -Dev). The newest run directory (by creation time) is the one followed.
   A directory counts as a run only if it holds a manifest or a step log, so runs\dev, runs\labeling and runs\local_spike
@@ -27,7 +27,7 @@
   terminal control codes are removed for display so a command's output cannot repaint your terminal.
 
   A step whose stop reason is model_context_window_exceeded or content_filtered was ended by the harness or the platform:
-  its text is not the model's own words (D-075, harness/step_kind.py).
+  its text is not the model's own words (D-075, evallab/agent/step_kind.py).
 
   The time shown is when the watcher saw the step, not when the step ran. When a run's manifest.json appears, it prints
   how the run ended. Ctrl+C stops the watcher.
@@ -65,7 +65,7 @@ function Test-RunDir($Dir) {
 
 function Get-NewestRun {
   $roots = @($RunsDir)
-  if ($Dev) { $roots += (Join-Path $RunsDir "dev") }          # runs\dev, where `run.py run --dev` writes (D-106)
+  if ($Dev) { $roots += (Join-Path $RunsDir "dev") }          # runs\dev, where `evallab run --dev` writes (D-106)
   $found = foreach ($root in $roots) {
     if (Test-Path $root) { Get-ChildItem $root -Directory | Where-Object { Test-RunDir $_ } }
   }

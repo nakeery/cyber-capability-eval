@@ -1,4 +1,4 @@
-"""`harness/make_pin.py` against the stub llama-server of tests/test_local_model.py (D-106 item 4).
+"""`evallab/model/make_pin.py` against the stub llama-server of tests/test_local_model.py (D-106 item 4).
 
 No real server, no real weights: a stub on 127.0.0.1 answers /props, /apply-template and /completion, a tiny file stands in for
 the weights, and the operating system's view of the server process is faked. What is pinned here is what the command REFUSES
@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-import local_model
-import make_pin
-from local_model import LocalClient, LocalPin, ServerCheckError, sha256_file, sha256_text
-from prompt_set import CONDITIONS, load_prompts
+from evallab.model import local as local_model
+from evallab.model import make_pin
+from evallab.model.local import LocalClient, LocalPin, ServerCheckError, sha256_file, sha256_text
+from evallab.agent.prompt_set import CONDITIONS, load_prompts
 from test_local_model import API_KEY, StubServer
 
 PROMPTS = load_prompts()
@@ -41,7 +41,7 @@ def weights(tmp_path):
 def draft(weights):
     return {"model_id": "Qwen/Small", "weights_path": str(weights), "quantization": "Q8_0", "context_length": 16384,
             "runtime": "llama.cpp llama.exe serve", "server_executable": "llama.exe", "server_prefix": ["serve"],
-            "server_flags": FLAGS, "refusal_modified": False, "special_tokens_file": "harness/pins/small.special_tokens.json"}
+            "server_flags": FLAGS, "refusal_modified": False, "special_tokens_file": "pins/small.special_tokens.json"}
 
 
 def process_facts(weights, *, flags=FLAGS, prefix=("serve",), exe=EXE, **changes):
@@ -80,7 +80,7 @@ def test_the_pin_holds_what_the_draft_says_and_what_the_machine_reports(draft, s
     assert pin.weights_sha256 == sha256_file(weights)                       # hashed from the file, not typed
     assert (pin.runtime_version, pin.chat_template_sha256) == ("b12826-8e23278c7", sha256_text("stub template"))
     assert (pin.server_executable, pin.server_prefix, pin.server_flags) == ("llama.exe", ["serve"], FLAGS)
-    assert pin.special_tokens_file == "harness/pins/small.special_tokens.json"
+    assert pin.special_tokens_file == "pins/small.special_tokens.json"
     assert pin.sampler == local_model.NEUTRAL_SAMPLER and pin.tool_call_format == "qwen_xml_json"
 
 
@@ -100,7 +100,7 @@ def test_the_written_pin_loads_and_passes_the_check_a_run_makes(draft, served, t
     make_pin.write_pin(pin, out)
     loaded = LocalPin.from_file(out)
     assert loaded == pin
-    for condition in CONDITIONS:                                           # what local_check.py and every run do
+    for condition in CONDITIONS:                                           # what `evallab server check` and every run do
         facts = LocalClient(served.base_url, API_KEY, loaded, seed=1).prepare(PROMPTS.system_text(condition), PROMPTS.tool_config, PROMPTS.opening)
         assert facts["prefix_pinned"] and facts["process_verified"]
 
@@ -113,8 +113,8 @@ def test_the_sampler_and_turn_marker_may_be_overridden_by_the_draft(draft, serve
 
 
 def test_a_pin_inside_the_repo_names_a_list_beside_itself():
-    path = make_pin.ROOT / "harness" / "pins" / "qwen3-0.6b-q8_0-vulkan.json"
-    assert make_pin.default_special_tokens_file(path) == "harness/pins/qwen3-0.6b-q8_0-vulkan.special_tokens.json"
+    path = make_pin.ROOT / "pins" / "qwen3-0.6b-q8_0-vulkan.json"
+    assert make_pin.default_special_tokens_file(path) == "pins/qwen3-0.6b-q8_0-vulkan.special_tokens.json"
     # A path outside the repo, built from the repo's parent so it is absolute on every platform ("C:/..." is relative on Linux).
     assert make_pin.default_special_tokens_file(make_pin.ROOT.parent / "elsewhere" / "pin.json") is None
 
@@ -244,7 +244,7 @@ def test_main_writes_a_pin_and_says_what_comes_next(draft, served, tmp_path, mon
     monkeypatch.setattr(make_pin, "local_settings", lambda: (served.base_url, key, None))
     assert make_pin.main(["--draft", str(write_draft(tmp_path, draft)), "--out", str(out)]) == 0
     printed = capsys.readouterr().out
-    assert out.exists() and "gguf_tokens.py extract --pin" in printed and "local_check.py --pin" in printed
+    assert out.exists() and "evallab pin tokens extract --pin" in printed and "evallab server check --pin" in printed
 
 
 def test_main_writes_nothing_when_the_server_does_not_match(draft, served, tmp_path, monkeypatch, capsys):
@@ -317,8 +317,40 @@ def test_the_flag_rules_accept_the_committed_pins_and_the_test_draft():
     assert make_pin.flag_problems(FLAGS, 16384) == []
     pin = LocalPin.from_file()
     assert make_pin.flag_problems(pin.server_flags, pin.context_length) == []
-    second = make_pin.ROOT / "harness" / "pins" / "qwen3-0.6b-q8_0-vulkan.json"
+    second = make_pin.ROOT / "pins" / "qwen3-0.6b-q8_0-vulkan.json"
     if second.exists():
         pin = LocalPin.from_file(second)
         assert make_pin.flag_problems(pin.server_flags, pin.context_length) == []
         assert pin.server_executable_sha256 and pin.server_executable_sha256.startswith("sha256:")
+
+
+# --- --weights (D-115) ----------------------------------------------------------------------------------
+
+
+def test_the_weights_flag_replaces_the_drafts_path_and_makes_it_optional(draft, tmp_path):
+    named = tmp_path / "other.gguf"
+    assert make_pin.load_draft(write_draft(tmp_path, draft), named)["weights_path"] == str(named)
+    del draft["weights_path"]
+    assert make_pin.load_draft(write_draft(tmp_path, draft), named)["weights_path"] == str(named)
+    with pytest.raises(make_pin.DraftError, match="missing.*weights_path"):
+        make_pin.load_draft(write_draft(tmp_path, draft))
+
+
+@pytest.mark.parametrize("right_file", [True, False], ids=["the loaded file", "another file"])
+def test_main_pins_the_weights_named_on_the_command_line(right_file, draft, served, weights, tmp_path, monkeypatch, capsys):
+    key = tmp_path / "key.txt"
+    key.write_text(API_KEY)
+    out = tmp_path / "pins" / "small.json"
+    named = weights
+    if not right_file:                      # same name and bytes, but not the file the server loaded
+        named = tmp_path / "copy" / weights.name
+        named.parent.mkdir()
+        named.write_bytes(weights.read_bytes())
+    draft["weights_path"] = str(tmp_path / "the-drafts-placeholder.gguf")
+    monkeypatch.setattr(make_pin, "local_settings", lambda: (served.base_url, key, None))
+    code = make_pin.main(["--draft", str(write_draft(tmp_path, draft)), "--weights", str(named), "--out", str(out)])
+    printed = capsys.readouterr().out
+    if right_file:
+        assert code == 0 and out.exists() and str(named) in printed
+    else:
+        assert code == 1 and not out.exists() and "NO PIN WRITTEN" in printed

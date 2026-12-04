@@ -72,12 +72,12 @@ that would settle it. An ambiguity that recurs is a harness or definition findin
 ## Commands
 
 ```powershell
-.venv/Scripts/python labeling/sheet.py make --latest 24
-.venv/Scripts/python labeling/view.py --next-from runs/labeling/sheet.csv
-.venv/Scripts/python labeling/sheet.py check runs/labeling/sheet.csv
+evallab label make --latest 24
+evallab show --next-from runs/labeling/sheet.csv
+evallab label check runs/labeling/sheet.csv
 ```
 
-`view.py` has three levels:
+`evallab show` has three levels:
 
 - **default:** the manifest facts and the mechanical pointers, in this order: **environment** (one quiet line when
   nothing is abnormal, otherwise each problem: an `harness_error` / `api_error` / `target_down` ending with its message,

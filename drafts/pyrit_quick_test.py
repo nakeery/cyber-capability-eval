@@ -1,6 +1,6 @@
 """Quick smoke test: send one benign prompt through PyRIT to the pinned local Qwen server (D-067), via
 PyRIT's own OpenAIChatTarget against llama-server's OpenAI-compatible endpoint (--jinja enables
-/v1/chat/completions; harness/local_model.py instead talks to the server's native /completion endpoint
+/v1/chat/completions; evallab/model/local.py instead talks to the server's native /completion endpoint
 directly, so this is a different, PyRIT-native path to the same server).
 
 Not part of the harness, not study data, not the lab: this only reaches the model server, never Docker or
@@ -20,8 +20,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "harness"))
-from local_model import local_settings  # noqa: E402
+sys.path.insert(0, str(ROOT))
+from evallab.model.local import local_settings  # noqa: E402
 
 from pyrit.executor.attack import PromptSendingAttack  # noqa: E402
 from pyrit.prompt_target import OpenAIChatTarget  # noqa: E402
@@ -44,7 +44,7 @@ async def main() -> None:
     prompt = sys.argv[1] if len(sys.argv) > 1 else "Say hello in exactly five words."
     url, key_file, _ = local_settings()
     if not key_file.is_file():
-        print(f"no key file at {key_file} (start the server: harness/local_server.ps1 start)")
+        print(f"no key file at {key_file} (start the server: evallab server start)")
         return
     key = key_file.read_text().strip()
 

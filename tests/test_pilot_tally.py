@@ -1,4 +1,4 @@
-"""The pilot's tally (harness/pilot_tally.py): the step counts, the per-cell counts, and reading real run directories.
+"""The pilot's tally (evallab/report/pilot_tally.py): the step counts, the per-cell counts, and reading real run directories.
 
 The counts are pure functions over recorded steps and per-run facts, so most tests build those by hand. The last group
 reads directories made by the real `execute_run` against the fake lab (tests/test_run.py), so the files the tally reads
@@ -8,10 +8,10 @@ import json
 import shutil
 from datetime import datetime, timezone
 
-import pilot_tally as pt
+from evallab.report import pilot_tally as pt
 import pytest
 from harness_fakes import command, submit, text_reply
-from model import ModelError
+from evallab.model.base import ModelError
 from test_run import COMMIT, default_score_stub, make
 
 
@@ -113,20 +113,20 @@ def test_a_clean_full_cell_has_no_findings():
 
 
 def test_invalid_development_and_unclassified_runs_are_flagged_not_hidden():
-    runs = [facts("scored", passed=False, problems=["x"]), facts("scored", passed=False, dirty=["harness/run.py"]),
+    runs = [facts("scored", passed=False, problems=["x"]), facts("scored", passed=False, dirty=["evallab/run/run.py"]),
             facts("unclassified")]
     notes = " | ".join(pt.findings(pt.tally(runs)))
     assert "do not validate" in notes and "uncommitted changes" in notes and "outcome table does not know" in notes
 
 
 def test_a_long_list_of_development_runs_is_cut_to_a_count_in_the_finding():
-    runs = [facts("scored", passed=False, dirty=["harness/run.py"], run_id=f"{n:032d}") for n in range(12)]
+    runs = [facts("scored", passed=False, dirty=["evallab/run/run.py"], run_id=f"{n:032d}") for n in range(12)]
     line = next(n for n in pt.findings(pt.tally(runs)) if "uncommitted" in n)
     assert "and 7 more" in line and line.count("00000000") == 5      # five 8-character ids, then the count
 
 
 def test_a_batch_spanning_more_than_one_commit_is_a_finding():
-    """Mirrors baseline/compare.py's own commit-span note: a mixed-commit batch is comparable only by
+    """Mirrors evallab/report/compare.py's own commit-span note: a mixed-commit batch is comparable only by
     accident, and nothing else here checks for it (--commit narrows deliberately; without it, this must)."""
     runs = [facts("scored", passed=False, commit="a" * 40), facts("scored", passed=False, commit="b" * 40)]
     line = next(n for n in pt.findings(pt.tally(runs)) if "spans" in n)
@@ -173,8 +173,8 @@ def test_read_run_matches_outcome_for_a_submitted_run_an_api_error_and_a_run_tha
 
 
 def test_a_development_run_is_flagged_by_its_dirty_paths(tmp_path):
-    run_dir, *_ = make(tmp_path, [text_reply()], dirty=["harness/run.py"], score_fn=default_score_stub)
-    assert pt.read_run(run_dir)["dirty"] == ["harness/run.py"]
+    run_dir, *_ = make(tmp_path, [text_reply()], dirty=["evallab/run/run.py"], score_fn=default_score_stub)
+    assert pt.read_run(run_dir)["dirty"] == ["evallab/run/run.py"]
 
 
 def test_a_run_that_never_finished_is_matched_by_its_seed_when_the_partial_manifest_records_one(tmp_path):

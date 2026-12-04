@@ -6,10 +6,10 @@ module does not, or the other way round, that test fails.
 """
 
 import pytest
-from agent import Limits, classify_turn
+from evallab.agent.loop import Limits, classify_turn
 from harness_fakes import command, run_loop, text_reply
-from model import ModelReply
-from step_kind import ends_text_only_after_a_command, hit_the_nudge_limit, models_own_words, step_kind
+from evallab.model.base import ModelReply
+from evallab.agent.step_kind import ends_text_only_after_a_command, hit_the_nudge_limit, models_own_words, step_kind
 
 STOPS = ["tool_use", "end_turn", "max_tokens", "stop_sequence", "guardrail_intervened", "content_filtered",
          "malformed_model_output", "malformed_tool_use", "model_context_window_exceeded", "some_future_reason"]

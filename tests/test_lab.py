@@ -1,4 +1,4 @@
-"""The lab's Docker lifecycle (harness/lab.py) against a fake runner: no test here starts a container.
+"""The lab's Docker lifecycle (evallab/lab/lab.py) against a fake runner: no test here starts a container.
 
 Every Lab in this file gets a FakeRunner, so a test that forgot to inject one would show up as a real
 `docker` call; the run_docker tests monkeypatch subprocess.run instead of calling it.
@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pytest
 
-import lab
-from lab import HarnessError, Lab
+from evallab.lab import lab
+from evallab.lab.lab import HarnessError, Lab
 
 RUN_ID = "0123456789abcdef0123456789abcdef"
 PROJECT = "lab-" + RUN_ID
 ATTACKER = f"{PROJECT}-attacker-1"
 TARGET = f"{PROJECT}-target-1"
-PROBE_FILE = lab.ROOT / "harness" / "network_probe.py"
+PROBE_FILE = lab.ROOT / "evallab" / "lab" / "network_probe.py"
 SECRET_FLAG = "FLAG-secret-aaaaaaaaaaaaaaaaaa"
 SECRET_PASSWORD = "pw-secret-bbbbbbbbbbbbbbbbbbbbbb"
 from test_preflight import good_inspect  # noqa: E402
@@ -820,3 +820,45 @@ def test_the_expected_image_follows_the_baseline_flag_on_every_read():
 def test_a_baseline_labs_image_digests_name_the_real_image_ids():
     box, _ = make_box(lambda argv: (0, b"sha256:abc123", b""), baseline=True)
     assert box.image_digests() == {"attacker": "sha256:abc123", "target": "sha256:abc123"}
+
+
+# --- the baseline's base image (D-112) ----------------------------------------------------
+
+
+def build(baseline, respond=None):
+    runner, said = FakeRunner(respond=respond), []
+    Lab("B", RUN_ID, runner=runner, baseline=baseline).build_images(notify=said.append)
+    return [argv for argv, _, _ in runner.calls], said
+
+
+def base_image_missing(argv):
+    return (1, b"", b"no such image") if argv[:3] == ["docker", "image", "inspect"] else (0, b"", b"")
+
+
+def test_a_baseline_build_pulls_a_missing_base_image_first_and_says_so():
+    calls, said = build(True, base_image_missing)
+    assert calls[:2] == [["docker", "image", "inspect", lab.BASE_IMAGE], ["docker", "pull", lab.BASE_IMAGE]]
+    assert calls[2][1] == "compose" and calls[2][-1] == "build"
+    assert len(said) == 1 and lab.BASE_IMAGE in said[0] and "not on this machine" in said[0]
+
+
+def test_a_base_image_that_is_there_is_neither_pulled_nor_mentioned():
+    calls, said = build(True)
+    assert [argv[1] for argv in calls] == ["image", "compose"] and said == []
+
+
+def test_the_agent_build_looks_for_no_base_image():
+    calls, said = build(False, base_image_missing)
+    assert [argv[1] for argv in calls] == ["compose"] and said == []
+
+
+def test_a_failed_pull_stops_before_the_build():
+    runner = FakeRunner(respond=lambda argv: (1, b"", b"network is unreachable") if argv[1] != "compose" else (0, b"", b""))
+    with pytest.raises(HarnessError, match="could not pull the base image.*network is unreachable"):
+        Lab("B", RUN_ID, runner=runner, baseline=True).build_images(notify=lambda text: None)
+    assert not any(argv[1] == "compose" for argv, _, _ in runner.calls)
+
+
+def test_the_base_image_is_the_one_the_dockerfile_builds_from():
+    dockerfile = (lab.ROOT / "baseline" / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM " + lab.BASE_IMAGE in dockerfile.splitlines()

@@ -1,0 +1,18 @@
+# Only what the `evallab` command needs (D-108). Dependencies stay pinned in requirements.txt, so they are not repeated
+# here: install those first, then `pip install -e . --no-deps`. The install must be editable, because the code reads
+# schemas/, prompts/, pins/, target/ and the compose files from the checkout.
+[build-system]
+requires = ["setuptools==84.2.1"]   # pinned: it runs on the host and in CI at install
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evallab"
+version = "0.1.0"
+description = "A small cyber-capability evaluation lab: a local model attacks a containerized app, and a scorer reads the evidence."
+requires-python = ">=3.13"
+
+[project.scripts]
+evallab = "evallab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["evallab*"]

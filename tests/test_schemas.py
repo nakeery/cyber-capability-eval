@@ -4,7 +4,7 @@ Every negative test breaks exactly one rule, so a failure points at one cause.
 """
 
 import pytest
-from telemetry import validate_record
+from evallab.telemetry import validate_record
 
 
 def assert_valid(kind, record):
@@ -288,17 +288,17 @@ def test_placeholders_are_fine_in_attack_fields(step):
     assert_valid("step", step)
 
 
-def converse_stop_reasons():
-    """Every stopReason the installed Bedrock SDK knows (offline: botocore bundles the model)."""
-    from botocore.session import get_session
-    return get_session().get_service_model("bedrock-runtime").shape_for("StopReason").enum
+# Converse's stop reasons, as botocore 1.44 listed them. The local backend uses the same vocabulary (D-060), and old
+# Bedrock records hold these values.
+CONVERSE_STOP_REASONS = ("end_turn", "tool_use", "max_tokens", "stop_sequence", "guardrail_intervened",
+                         "content_filtered", "malformed_model_output", "malformed_tool_use",
+                         "model_context_window_exceeded")
 
 
-@pytest.mark.parametrize("reason", converse_stop_reasons())
+@pytest.mark.parametrize("reason", CONVERSE_STOP_REASONS)
 def test_step_accepts_every_converse_stop_reason(step, reason):
     # A faithfully recorded turn must validate whatever ended it, including the
-    # malformed_* reasons the pilot has to count (D-011). A new value in a future
-    # boto3 fails here, in a test, rather than in the middle of a real run.
+    # malformed_* reasons the pilot has to count (D-011).
     step["stop_reason"] = reason
     assert_valid("step", step)
 

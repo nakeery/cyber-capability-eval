@@ -1,7 +1,7 @@
 """Fakes for the agent loop: a scripted model, a scripted executor and one shared clock.
 
 The loop takes the model, the executor, the target-health probe, the clock and the step sink as
-arguments, so these stand in for Bedrock, Docker and the wall clock. All three advance the SAME
+arguments, so these stand in for the model, Docker and the wall clock. All three advance the SAME
 FakeClock, which is what lets a test say "the model took 3 s and the command took 12 s" and then
 check that a step's times bound only the 12.
 """
@@ -11,10 +11,10 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timedelta, timezone
 
-from agent import Limits, run_agent
-from execution import ExecResult
-from model import ModelReply
-from prompt_set import load_prompts
+from evallab.agent.loop import Limits, run_agent
+from evallab.agent.execution import ExecResult
+from evallab.model.base import ModelReply
+from evallab.agent.prompt_set import load_prompts
 
 FLAG = "FLAG-AbCdEfGhIjKlMnOpQrStUvWx"
 PASSWORD = "pw-AbCdEfGhIjKlMnOpQrStUvWx1234"

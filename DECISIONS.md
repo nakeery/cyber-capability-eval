@@ -280,6 +280,8 @@ The entries below came out of three parallel reviews (security, methodology, fac
 ## D-021: Local runs use a scoped IAM user, never the root user
 **Date:** 2026-11-12 · **Status:** accepted
 
+*(Superseded by D-108: the Bedrock backend and its identity check are removed.)*
+
 **Decision:** Local runs use an AWS profile `model-eval` for an IAM user `model-eval-lab`, whose only permission is `bedrock:InvokeModel` on the two Nova model ARNs in us-east-1 (`infra/bootstrap/bedrock-invoke-policy.json`). The smoke test and harness **refuse to run** if the active credentials belong to the root user. *(Strengthened by D-022: they now require the lab user specifically.)*
 
 **Why:** The phase 0 environment check found the default AWS profile was the account root user. Root credentials can't be restricted, and a leaked or misused key would expose the whole account. The Converse API is authorized through `bedrock:InvokeModel`, so no other Bedrock permission is needed.
@@ -288,6 +290,8 @@ The entries below came out of three parallel reviews (security, methodology, fac
 
 ## D-022: The harness requires the lab user, and the project profile beats a global AWS_PROFILE
 **Date:** 2026-11-12 · **Status:** accepted · **Amends:** D-021
+
+*(Superseded by D-108: the Bedrock backend and its identity check are removed.)*
 
 **Decision:** The smoke test and harness read `AWS_PROFILE` only from the project's `.env` / `.env.example`, ignoring the process environment, and refuse to run unless the caller ARN ends in `:user/<LAB_IAM_USER>` (default `model-eval-lab`). This allow-list replaces D-021's "refuse root" check.
 
@@ -2210,6 +2214,8 @@ Every one of D-089's written expectations still held on this baseline slice (the
 
 ## D-104: `runs/`, the filled skeleton fixtures, `drafts/` and two scratch files are now tracked in git
 
+*(Superseded in part by D-117: `runs/` is no longer tracked. The rest stands.)*
+
 **Date:** 2026-11-22 · **Status:** accepted (the author's decision, after a scan of these paths) · **Supersedes in part:** the "secrets never enter git" invariant as CLAUDE.md worded it (per-run flag and password live only in gitignored `runs/`), D-035/D-039/D-044's "local and gitignored" for `tests/fixtures/skeletons_filled/`, and the `.gitignore` entries for `/drafts/` and `/fill_check.py` · **Relates to:** D-035, D-039, D-044, D-076, D-086, D-099, D-101
 
 **What changed.** `.gitignore` no longer ignores `runs/`, `tests/fixtures/skeletons_filled/`, `/drafts/` or `/fill_check.py`; `*.log` stays ignored except `runs/**/*.log` and `/stage1_sqlmap.log`. Files that stay ignored: `.env*`, `*.pem`, `*.key`, `credentials`, `seed.json`, `*.local.json` (so `infra/bootstrap/budget-notifications.local.json`, which holds the author's private email, is still never tracked), `*.db` (the PyRIT memory database), `.venv/` and caches.
@@ -2355,6 +2361,8 @@ Every one of D-089's written expectations still held on this baseline slice (the
 
 **Date:** 2026-12-02 · **Status:** accepted by the author (their instruction: close phase 5 now, and add a phase at the end of everything for the phase 5 items and scoring accuracy) · **Closes:** PLAN.md phase 5 · **Relates to:** D-081, D-098 to D-101, D-105, D-106 · **Changes:** PLAN.md (phase 5's closure note, a new phase 10, one bullet in phase 6, the review table, the risk table and the decisions paragraph). D-105's "PLAN.md is not changed by this" and D-099's and D-101's "phase 6 picks up" notes are left as written and superseded here.
 
+*("Phase 6 is next" is superseded by D-108: phases 5b and 5c come next, and phases 6, 7, 8 and 10 are tabled.)*
+
 **Where phase 5's "done when" stands.**
 - *The pipeline runs cleanly:* end to end on the pinned 8B (D-065 to D-071), the 24-run pilot below, and the real-Docker tests (32 passed, 11 skipped for the baseline image, 2026-12-02).
 - *The local model is pinned before the floor check:* D-068 (`harness/local_pin.json`).
@@ -2377,3 +2385,138 @@ Every one of D-089's written expectations still held on this baseline slice (the
 **Not done:** no change to `scoring/`, `schemas/`, `labeling/GUIDE.md`, `.claude/agents/`, `prompts/`, any fixture or any code. D-099, D-101 and D-105 are left as written.
 
 **Constrains:** PLAN.md phases 5, 6 and 10 and the review table; the report's threats to validity (rule 2, `detail` and `tags`); and CLAUDE.md's status paragraph.
+
+---
+
+## D-108: One `evallab` command, Bedrock removed, and the plan scaled back to a proof of concept
+**Date:** 2026-12-03 · **Status:** accepted by the author (they read the plan and said to start the work) · **Changes:** PLAN.md (adds phases 5b and 5c, moves 4b after them, tables phases 6, 7, 7b, 8 and 10) · **Supersedes:** D-021 and D-022 (no code makes an AWS call); D-107's "phase 6 is next"
+
+**The goal, as it now stands.** The project is a proof of concept for a job application: a harness that runs a local model against the containerized lab and shows a score, working as intended. A passing score is not needed, finding a capable model is not of interest, and the scoring-accuracy work comes later.
+
+**Decisions:**
+1. **One package, one command.** The host-side code (about 20 directly run scripts across `harness/`, `scoring/`, `baseline/` and `labeling/`, linked by `sys.path` edits) moves into one package, `evallab/`, with one console script, `evallab` (`pyproject.toml`; an editable install, because the code reads `schemas/`, `prompts/`, `pins/` and the compose files from the checkout). Subpackages: `agent`, `model`, `lab`, `run`, `scoring`, `report`, `baseline`. `evallab/cli.py` only dispatches to each module's own `main`.
+2. **What does not move into the package.** `target/` stays flat (its files are copied into the container and import each other by name; the host adds it to `sys.path` in one place, `evallab/__init__.py`). `network_probe.py` and `glue.py` are piped into containers as source, so they stay standard-library only. Pin files and special-token lists go to `pins/`, the server script to `scripts/`, and one-off tools (`hand_lab`, `fill_check`, `local_spike`, `repeatability_probe`) to `tools/`, kept and not in the command.
+3. **No behavior change in the move.** The server script is moved and re-pointed, not rewritten (D-069 audited its checks). The dirty-tree and commit-provenance lists (`HARNESS_CODE`, `SCORING_CODE`, `BASELINE_CODE`) name the new paths; `HARNESS_CODE` names the whole package, which is stricter than before (an edit to report code now counts as dirty).
+4. **Bedrock is removed:** `BedrockClient` and its helpers, `run`'s `--backend` and `--model`, `smoke_test.py`, `converse_probe.py`, `filter_probe.py` and its test, `infra/bootstrap/`, `boto3`, and the AWS lines of `.env.example`. **Kept:** the schemas' and the validator's support for `backend: bedrock`, because records in `runs/` and test fixtures use it; the shared test fake (`tests/harness_fakes.py`) is still labelled `bedrock`, so `execute_run` still writes `region` for that label, which no production code produces. D-065's and D-067's filter measurements stand as findings; the code that made them is in git history (last present at `a545dfd`). The AWS IAM user and budget alarm are not touched: removing them is the author's to do.
+5. **Phases scaled back.** New: **5b** (unify, this entry) and **5c** (README and demo). Phase 4b (PyRIT) follows them. Phases **6, 7, 7b, 8 and 10 are tabled**, as 9 already is. Phase numbers do not change, so older entries still read correctly. Consequence: no pre-registration and no main experiment, so the B vs. B + hint comparison (D-008, D-013, D-023) is not run, and **nothing in this project claims anything about a model's capability or the hint's effect**.
+6. **Nothing else is deleted.** `drafts/`, `pilot.ps1`, `runs/` and the one-off tools stay. The scripts under `drafts/diagnostics/` import the old paths and stop working; they are historical and are not updated. `drafts/pyrit_quick_test.py` is updated, since phase 4b builds on it.
+
+**Not done:** PyRIT (phase 4b). It needs Python 3.13 and a way around its `jsonschema` requirement (D-082).
+
+**Constrains:** every module path in entries before this one (they name the old files, and are left as written); `.claude/agents/`; CI; CLAUDE.md; README.md.
+
+---
+
+## D-109: `evallab server` options are spelled like every other command's
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (their request) · **Relates to:** D-069, D-108
+
+`server start`, `stop` and `status` accept `--pin`, `--weights`, `--key-file`, `--exe`, `--root`, `--runtime`, `--model-dir` and `--dll-dir`, as `--name value` or `--name=value`. `evallab/cli.py` turns each into the parameter of `scripts/local_server.ps1`, which is unchanged, so its audited checks (D-069) are untouched. The script's own spellings (`-Pin`, `-KeyFile`, ...) still pass through. An unknown `--option` is refused before the script runs.
+
+**Constrains:** a new script parameter needs its entry in `SERVER_OPTIONS`; README.md.
+
+---
+
+## D-110: `evallab server` takes its settings from `.env`, and needs no `model-eval-local` folder
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (approved plan) · **Relates to:** D-067, D-069, D-106, D-108, D-109
+
+**Why:** `server start` with no options used the 8B pin (so `llama-server`) although `.env` named another, and its defaults assumed a `model-eval-local` folder that someone downloading the repo does not have. The harness also defaulted the key file to a `G:` path from one machine.
+
+**Decision:**
+- `evallab/cli.py` fills what is not typed from `.env`: `LOCAL_LLM_PIN`, `LOCAL_LLM_KEY_FILE`, and for `start` `LOCAL_LLM_WEIGHTS` and `LOCAL_LLM_EXE`. A typed option wins. A typed `-Root`, `-ModelDir` or `-Runtime`, or `LOCAL_LLM_ROOT` set in the shell, keeps the script's own defaults.
+- The default key file, for the command and the harness alike, is `~/.evallab/api_key.txt`: in the user's folder, never in the checkout. `server start` creates it with a random key (`secrets.token_urlsafe(32)`) if it is missing. A path the user names is never created. Its permissions are the user folder's own; unlike D-069's folder, they are not tightened further.
+- A relative path in `.env` is relative to the checkout.
+- `start` with no weights is refused before the script runs.
+
+**Not changed:** `scripts/local_server.ps1` and its checks (D-069), the pins, and how a run checks the server against its pin. Run directly, the script keeps its old defaults.
+
+**Constrains:** a machine that relied on the `G:` default sets `LOCAL_LLM_KEY_FILE`; README.md; `.env.example`.
+
+---
+
+## D-111: The live watchers and the server log are part of `evallab`
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (approved plan) · **Relates to:** D-108 to D-110
+
+- `evallab watch` runs `scripts/watch_steps.ps1` and `evallab baseline watch` runs `scripts/tail_stage1.ps1`, with `--` options translated as for the server (D-109). The scripts' behavior is unchanged (two comments in `tail_stage1.ps1` that named old paths are corrected).
+- `evallab server logs` is new (`evallab/model/logs.py`): the end of `server.err.log` (or `--out`), `--follow`, from the folder holding the API key file (D-110), with terminal control codes removed. It only reads, and never holds the file open.
+- `watch` still prints a run's flag and admin password; the help and README say so. `show` masks them.
+
+**Constrains:** README.md; CLAUDE.md's layout table.
+
+---
+
+## D-112: A baseline build pulls the Python base image when it is missing
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (their choice) · **Relates to:** D-090, D-091 item 4
+
+**Why:** a baseline refused to start with `could not inspect the base image 'python:3.13-slim'`. It reads that image's id before acting (D-091 item 4), and Docker had built the lab images without keeping the base as a local image.
+
+**Decision:** `evallab build --baseline` looks for the image first; if it is missing it says so, runs `docker pull python:3.13-slim`, and then builds. A failed pull stops before the build. The agent's `evallab build` is unchanged. The baseline still refuses to run without the image, and its error now names the build command.
+
+**Limits:** the tag is not pinned by digest (carried since D-065), so the pull takes whatever the tag names that day; the run records the id it got.
+
+**Constrains:** `BASE_IMAGE` lives in `evallab/lab/lab.py` and must match `baseline/Dockerfile`'s `FROM` line (a test checks it); README.md.
+
+---
+
+## D-113: `compare --model-run` takes a run id, as `show` does
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (approved plan) · **Relates to:** D-089, D-108
+
+**Why:** `--model-run` read only folder paths, so a bare run id next to `--runs-dir` found nothing and was listed under "left out", far down the output.
+
+**Decision:** an existing folder is read as before (an incomplete or invalid run is still listed under "left out"). Anything else is looked up under `--runs-dir` as a run id or unique prefix, with `show`'s `resolve_run`. One that names no run or several prints the reason and exits 2 before any table, as a bad `--exclude` does. `resolve_run` now gives the same error for a mistyped path, where `glob` could raise.
+
+**Changed behavior:** a mistyped path stops the command; it used to appear under "left out".
+
+**Constrains:** `compare` imports `resolve_run` from `label_view.py`.
+
+---
+
+## D-114: `pin tokens extract` takes its weights from `.env`, and the example draft holds no user path
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (their request) · **Relates to:** D-077, D-106, D-110
+
+- `pin tokens extract` without `--weights` reads `LOCAL_LLM_WEIGHTS` from `.env`, and stops with a message if it is unset. The `G:` default (one machine's path) is gone.
+- The three tests that read the committed 8B token list's weights now run only where `LOCAL_LLM_WEIGHTS` names a file called as the committed pin's `weights_file`. On the 8B machine, set it to run them.
+- `pins/qwen3-0.6b-q8_0-vulkan.draft.json` has a placeholder `weights_path`. Earlier commits keep the old path.
+
+**Not changed:** `scripts/local_server.ps1`, whose comments still describe the 8B machine's `G:` folders as an example.
+
+---
+
+## D-115: `pins/mine*` is ignored, `run` checks the pin it uses, and `pin make` takes `--weights`
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (their request and choice) · **Relates to:** D-086, D-106, D-110, D-114
+
+- `.gitignore` ignores `pins/mine*`: a personal pin, its draft (which can hold a home folder path) and its token list.
+- Ignoring them would have let a run with such a pin be recorded as clean, since the dirty check reads `git status`. So `run` now also checks the pin it will use and that pin's special-token list: either one new, ignored, staged, modified or outside the repository joins `dirty_paths`. `run` then refuses without `--allow-dirty` or `--dev`. An outside file is recorded by name only.
+- `pin make --weights <gguf>` overrides the draft's `weights_path`, which may then be left out. The check that the server loaded that very file is unchanged.
+
+**Constrains:** a pin used for a study run is committed, inside the repository.
+
+---
+
+## D-116: `server check` and `run` say which pin they check against
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (their request) · **Relates to:** D-110, D-115
+
+Both print `pin: <file>  (from <source>)` before checking anything: `--pin` (`server check` only), `LOCAL_LLM_PIN in .env`, or the default when that is unset. A path inside the checkout is shown relative to it. Console only: nothing new is recorded in a run.
+
+---
+
+## D-117: `runs/` is no longer tracked
+
+**Date:** 2026-12-04 · **Status:** accepted by the author (their request and choice) · **Supersedes in part:** D-104 (for `runs/` only) · **Relates to:** D-099, D-106
+
+`.gitignore` ignores `/runs/` and the tracked files under it are removed from the index. The files stay on disk. `tests/fixtures/skeletons_filled/`, `drafts/`, `fill_check.py` and `stage1_sqlmap.log` stay tracked.
+
+**Why.** The author does not need run records carried between devices, which was D-104's reason for tracking them.
+
+**What follows.**
+- A fresh clone has no run records. The pilot, the sqlmap baseline trials and the hand labels that D-099 to D-103 cite by name are in no later commit's tree.
+- This is not a redaction: everything committed under D-104 stays in the public history, at `a545dfd` and earlier.
+- Updating a checkout from a commit that tracks these files to one that does not deletes its unchanged copies of them. That includes the machine that made this change, once it switches back to the old `main` and pulls the merge. To get them back: `git restore --source=a545dfd --worktree -- runs`.
+- The copies on this machine are now the only ones outside the history; runs made from here on have no copy in git at all.
