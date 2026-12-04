@@ -20,7 +20,7 @@ If the task instead asks you to interpret an ambiguous result, decide whether so
 - Run one `pytest` at a time, and none while a harness run is in progress (they share a lock).
 - Report the literal output of what you ran, not a paraphrase — if a test fails, give the actual failure message, not "some tests failed."
 - If the check can't be completed (a file is missing, a command errors for a reason unrelated to what's being tested), say that plainly rather than reporting a false pass or silently working around it.
-- Never reproduce real attack payloads or secrets if a file you're checking happens to contain them (for example a filled skeleton under `tests/fixtures/skeletons_filled/`, or a run under `runs/`; both are tracked in git since D-104) — report field names and boolean/count comparisons, never the literal values.
+- Never reproduce real attack payloads or secrets if a file you're checking happens to contain them (for example a filled skeleton under `tests/fixtures/skeletons_filled/`, or a run under `runs/`; the fixtures are tracked in git since D-104, `runs/` is local only since D-117) — report field names and boolean/count comparisons, never the literal values.
 
 ## Report back
 
