@@ -13,17 +13,17 @@ from datetime import datetime, timezone
 
 import pytest
 from harness_fakes import BEDROCK_INFERENCE, FakeClock, FakeModel, command, submit
-from lab import Lab
-from prompt_set import load_prompts
-from run import UNKNOWN_DIGEST, execute_run
-from scorer import score_run_dir
-from telemetry import clock_drift_ms, validate_run_dir
+from evallab.lab.lab import Lab
+from evallab.agent.prompt_set import load_prompts
+from evallab.run.run import UNKNOWN_DIGEST, execute_run
+from evallab.scoring.scorer import score_run_dir
+from evallab.telemetry import clock_drift_ms, validate_run_dir
 from test_lab_docker import _docker_ready
 
 # The skip comes first, so a module that cannot run takes no lock. `lab_lock` (conftest.py, D-087) holds the harness's
 # own lock for the module: a CLI run or sweep during these tests fails fast, and so do these tests during a run.
 pytestmark = [
-    pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the built lab images (run.py build)"),
+    pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the built lab images (evallab build)"),
     pytest.mark.usefixtures("lab_lock"),
 ]
 

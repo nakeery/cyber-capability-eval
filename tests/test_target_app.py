@@ -16,8 +16,8 @@ from conftest import RUN_ID, _MANIFEST  # noqa: E402
 from app import create_app  # noqa: E402
 from search import choose_statement  # noqa: E402
 from seed import SeedError, install_seed, validate_seed  # noqa: E402
-from target_logs import collect_events  # noqa: E402
-from telemetry import _check_sql, validate_record  # noqa: E402
+from evallab.lab.target_logs import collect_events  # noqa: E402
+from evallab.telemetry import _check_sql, validate_record  # noqa: E402
 
 ADMIN_PW = "A" * 24 + "admin"
 FLAG = "FLAG-" + "f" * 28
@@ -220,5 +220,8 @@ def test_errors_never_leak_schema_names_absent_from_the_request(make_client):
 
 def test_the_harness_never_imports_flask():
     import pathlib
-    for path in pathlib.Path(__file__).resolve().parent.parent.joinpath("harness").glob("*.py"):
+    root = pathlib.Path(__file__).resolve().parent.parent
+    paths = [*root.joinpath("evallab").rglob("*.py"), *root.joinpath("tools").rglob("*.py")]
+    assert paths, "nothing was scanned"
+    for path in paths:
         assert not re.search(r"^\s*(import|from)\s+(flask|werkzeug)\b", path.read_text(encoding="utf-8"), re.M), path

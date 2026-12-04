@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from telemetry import main, validate_run_dir
+from evallab.telemetry import main, validate_run_dir
 
 
 def write_run(path, manifest, steps, events, **extra):

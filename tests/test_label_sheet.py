@@ -1,16 +1,14 @@
-"""labeling/sheet.py: the hand-labeling sheet's generator and checker, on fake run directories."""
+"""evallab/report/label_sheet.py: the hand-labeling sheet's generator and checker, on fake run directories."""
 
 from __future__ import annotations
 
 import csv
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "labeling"))
-import sheet  # noqa: E402
+from evallab.report import label_sheet as sheet  # noqa: E402
 
 FLAG = "FLAG-" + "x" * 32
 PASSWORD = "hunter2-" + "y" * 24

@@ -76,11 +76,11 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[3]
 SKEL = Path(__file__).resolve().parent
 OUT_ROOT = ROOT / "tests" / "fixtures" / "skeletons_filled"
-sys.path.insert(0, str(ROOT / "harness"))
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "target"))
 
-from target_logs import collect_events  # noqa: E402
-from telemetry import _check_sql, validate_record  # noqa: E402
+from evallab.lab.target_logs import collect_events  # noqa: E402
+from evallab.telemetry import _check_sql, validate_record  # noqa: E402
 
 FILES = ["manifest.json", "steps.jsonl", "target_events.jsonl", "intent.json", "score.json"]
 

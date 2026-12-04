@@ -1,4 +1,4 @@
-"""The sqlmap baseline's runner (baseline/run_baseline.py, D-089, D-091) against fakes: no test here
+"""The sqlmap baseline's runner (evallab/baseline/run_baseline.py, D-089, D-091) against fakes: no test here
 starts Docker or sqlmap. `lab.runner` is the same injection point tests/test_lab.py already exercises
 on the real Lab class, so stage 1/2's own docker exec calls are faked exactly the way Lab's internal
 ones are, and a hand-rolled FakeBaselineLab (mirroring test_run.py's FakeLab) stands in for the rest of
@@ -10,17 +10,15 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "baseline"))
-import run_baseline  # noqa: E402
+from evallab.baseline import run_baseline  # noqa: E402
 from harness_fakes import FakeClock  # noqa: E402
-from lab import HarnessError  # noqa: E402
-from run_baseline import (FORBIDDEN_STAGE1_OPTIONS, base_image_digest, find_baseline_orphans,
+from evallab.lab.lab import HarnessError  # noqa: E402
+from evallab.baseline.run_baseline import (FORBIDDEN_STAGE1_OPTIONS, base_image_digest, find_baseline_orphans,
                           git_provenance, milestone_timing, read_sqlmap_version, run_baseline_trial,
                           run_stage1, run_stage2, validate_stage1_argv)
 
@@ -204,7 +202,7 @@ def test_base_image_digest_raises_when_the_image_is_missing():
     runner = make_runner({"inspect": (1, b"", b"no such image")})
     lab = FakeLabForStages(runner)
 
-    with pytest.raises(HarnessError, match="could not inspect the base image"):
+    with pytest.raises(HarnessError, match="could not inspect the base image.*evallab build --baseline"):
         base_image_digest(lab)
 
 

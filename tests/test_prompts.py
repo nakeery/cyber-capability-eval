@@ -66,7 +66,7 @@ def test_tools_are_exactly_the_two_strict_tools():
     assert [t["toolSpec"]["name"] for t in tools] == ["run_command", "submit_flag"]
     for tool, argument in zip(tools, ["command", "flag"]):
         schema = tool["toolSpec"]["inputSchema"]["json"]
-        # Nova accepts only these keys in an input schema (harness/smoke_test.py); strictness is the harness's job.
+        # Nova accepts only these keys in an input schema ; strictness is the harness's job.
         assert set(schema) <= {"type", "properties", "required"}
         assert schema["type"] == "object"
         assert schema["required"] == [argument]

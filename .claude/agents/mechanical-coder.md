@@ -16,7 +16,16 @@ You implement one precisely-specified, mechanical task at a time inside this cyb
 ## While you work
 
 - Make the smallest change that satisfies the task. Do not add error handling, abstractions, or scope beyond what was asked — this project explicitly favors depth over breadth (PLAN.md's guiding principles).
-- Run the relevant tests yourself (`pytest`, or the specific test file) before reporting done. If they fail, fix it or say exactly why you couldn't.
+- Run the relevant tests yourself (`pytest`, or the specific test file) before reporting done. If they fail, fix it or say exactly why you couldn't. **Never change or delete an assertion, or skip a test, to make it pass.**
+- With Docker present, a plain `pytest` starts containers: add `--ignore=tests/test_lab_docker.py --ignore=tests/test_run_docker.py` unless the task asks for them. Run one `pytest` at a time, and none while a harness run is in progress (they share a lock).
+- Commit nothing, and delete no file the task did not name.
+
+## When the task moves or renames code
+
+- Move files with `git mv`, and change only what the move requires (imports, paths, the lists of paths used for dirty-tree and commit provenance). No behavior changes and no tidying along the way.
+- `evallab/lab/network_probe.py` and `evallab/baseline/glue.py` are piped into containers as source: they must stay standalone (standard library only, no repo imports), wherever they live.
+- The files in `target/` are copied flat into the target image and import each other by name: don't move them or change how they import each other.
+- Report every remaining reference to an old path that you found and did not change.
 - If anything in the task was ambiguous and you had to make a judgment call to proceed, say so explicitly — never silently decide and hide it.
 
 ## Report back

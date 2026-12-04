@@ -10,7 +10,6 @@ import csv
 import hashlib
 import json
 import secrets
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,8 +17,7 @@ from urllib.parse import parse_qsl
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "baseline"))
-import glue  # noqa: E402
+from evallab.baseline import glue  # noqa: E402
 
 
 def write_csv(path: Path, rows: list[list[str]]) -> None:

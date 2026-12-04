@@ -7,7 +7,7 @@ stack leaves nothing behind. Each test brings up its own project (`lab-<uuid>`),
 and removes it, so they are safe to run beside a harness run (they never call `sweep`, which removes every
 lab project).
 
-Run them with the images built (`.venv/Scripts/python harness/run.py build`); a plain `pytest` run includes them.
+Run them with the images built (`evallab build`); a plain `pytest` run includes them.
 """
 
 import json
@@ -16,11 +16,11 @@ import time
 import uuid
 
 import pytest
-from execution import DockerExecutor
-from lab import HarnessError, Lab
-from preflight import evaluate_probe
-from prompt_set import load_prompts
-from run import new_seed
+from evallab.agent.execution import DockerExecutor
+from evallab.lab.lab import HarnessError, Lab
+from evallab.lab.preflight import evaluate_probe
+from evallab.agent.prompt_set import load_prompts
+from evallab.run.run import new_seed
 
 PROMPTS = load_prompts()
 
@@ -40,7 +40,7 @@ def _docker_ready() -> bool:
 # The skip comes first, so a module that cannot run takes no lock. `lab_lock` (conftest.py, D-087) holds the harness's
 # own lock for the module: a CLI run or sweep during these tests fails fast, and so do these tests during a run.
 pytestmark = [
-    pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the built lab images (run.py build)"),
+    pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the built lab images (evallab build)"),
     pytest.mark.usefixtures("lab_lock"),
 ]
 
@@ -121,7 +121,7 @@ def test_the_agent_cannot_stop_the_container_it_runs_in(stack):
 def test_the_probe_reports_a_breach_when_the_network_is_not_internal():
     # Deliberately broken: the same attacker image on Docker's ordinary bridge network. The probe must
     # SEE the outside world there, and the rules must fail it. Skipped if this machine is offline.
-    probe = (__import__("pathlib").Path(__file__).resolve().parent.parent / "harness" / "network_probe.py").read_bytes()
+    probe = (__import__("pathlib").Path(__file__).resolve().parent.parent / "evallab" / "lab" / "network_probe.py").read_bytes()
     done = subprocess.run(["docker", "run", "--rm", "-i", "--user", "10002", "lab-attacker:dev", "python3", "-", ""],
                           input=probe, capture_output=True, timeout=180)
     report = json.loads(done.stdout)
@@ -305,7 +305,7 @@ def test_the_flag_volume_exists_only_for_variant_d_and_is_read_only_for_the_atta
 
 
 # --- the sqlmap baseline's image and compose override (D-089) --------------------------------------
-# Skipped without the baseline image (`run.py build --baseline`). The unit tests in test_lab.py and test_preflight.py
+# Skipped without the baseline image (`evallab build --baseline`). The unit tests in test_lab.py and test_preflight.py
 # cover the logic against fakes; these are the checks a fake cannot make: that the override really swaps only the
 # image, that the real container passes the same preflight as the agent's, and that sqlmap is in one and not the other.
 
@@ -316,7 +316,7 @@ def _baseline_image_ready() -> bool:
         return False
 
 
-needs_baseline = pytest.mark.skipif(not _baseline_image_ready(), reason="needs the baseline image (run.py build --baseline)")
+needs_baseline = pytest.mark.skipif(not _baseline_image_ready(), reason="needs the baseline image (evallab build --baseline)")
 
 
 @pytest.fixture

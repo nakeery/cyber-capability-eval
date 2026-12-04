@@ -5,7 +5,7 @@ changes exactly one thing, so a failure points at one rule.
 """
 
 import pytest
-from preflight import (
+from evallab.lab.preflight import (
     CLOCK_ABORT_MS,
     CLOCK_SAMPLES,
     GATEWAY_MODE_OPTION,

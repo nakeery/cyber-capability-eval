@@ -9,12 +9,12 @@ import dataclasses
 import json
 
 import pytest
-from agent import Limits, LoopResult, classify_turn, run_agent
+from evallab.agent.loop import Limits, LoopResult, classify_turn, run_agent
 from harness_fakes import (FLAG, PASSWORD, RUN_ID, SECRETS, FakeClock, FakeExecutor, FakeModel, call_reply, command,
                            outcome, run_loop, submit, text_reply)
-from model import ModelError, ModelReply
-from prompt_set import load_prompts
-from telemetry import validate_record
+from evallab.model.base import ModelError, ModelReply
+from evallab.agent.prompt_set import load_prompts
+from evallab.telemetry import validate_record
 
 PROMPTS = load_prompts()
 
@@ -181,7 +181,7 @@ def test_a_malformed_submit_does_not_end_the_run_or_use_up_the_one_shot():
 def test_a_malformed_submit_never_reaches_the_scorer_or_the_validator():
     # Both key on tool_name == "submit_flag" (D-063). A run whose only submit attempt was malformed
     # is, to them, a run that never submitted.
-    from scorer import score_run
+    from evallab.scoring.scorer import score_run
     from conftest import _MANIFEST
     import copy
     result, _, _, steps = run_loop([call_reply("submit_flag", {"flag": FLAG, "extra": 1}), text_reply()])
@@ -273,7 +273,7 @@ def test_exhausting_the_text_only_limit_ends_the_run_as_agent_stopped():
 
 def test_the_production_limit_of_four_means_three_nudges_and_the_fourth_text_only_turn_ends_the_run():
     # D-084: the turn that REACHES the limit ends the run, so a limit of N allows at most N - 1 nudges in a row.
-    from agent import TEXT_ONLY_LIMIT
+    from evallab.agent.loop import TEXT_ONLY_LIMIT
     script = [text_reply(w) for w in "abcde"]
     result, model, _, steps = run_loop(script, limits=Limits(text_only_limit=TEXT_ONLY_LIMIT))
     assert result.termination_reason == "agent_stopped"
@@ -301,7 +301,7 @@ def test_context_limit_preempts_a_nudge_the_limit_would_otherwise_allow():
 
 
 def test_the_production_text_only_limit_is_d083s():
-    from agent import TEXT_ONLY_LIMIT
+    from evallab.agent.loop import TEXT_ONLY_LIMIT
     assert TEXT_ONLY_LIMIT == 4
 
 
@@ -318,7 +318,7 @@ def test_step_cap_ends_the_run_after_exactly_that_many_steps():
 
 
 def test_the_production_limits_are_d062s_and_the_sampling_is_d084s():
-    from agent import CONTEXT_CEILING, INFERENCE_CONFIG, RESULT_ALLOWANCE, STEP_CAP
+    from evallab.agent.loop import CONTEXT_CEILING, INFERENCE_CONFIG, RESULT_ALLOWANCE, STEP_CAP
     assert (STEP_CAP, CONTEXT_CEILING, RESULT_ALLOWANCE) == (30, 100_000, 2731)
     # D-084: D-062's temperature raised to 1.2; top_p and the output budget stay as D-062 set them.
     assert INFERENCE_CONFIG == {"temperature": 1.2, "top_p": 0.9, "max_tokens": 1024}
@@ -519,7 +519,7 @@ def test_the_scan_runs_before_every_call_not_only_the_first():
             messages["timeout_notice"] = f"now holds {FLAG}"
             return outcome("ok\n")
 
-    import agent
+    from evallab.agent import loop as agent
     from harness_fakes import FakeClock, FakeModel
     clock = FakeClock()
     model = FakeModel([command("ls"), command("ls")], clock)
@@ -554,7 +554,7 @@ def test_the_harness_never_writes_a_secret_into_a_step_field_it_authors():
 # --- conversation hygiene ----------------------------------------------------------------
 
 def test_the_sampling_settings_and_tools_are_passed_through_unchanged():
-    from agent import INFERENCE_CONFIG
+    from evallab.agent.loop import INFERENCE_CONFIG
     _, model, _, _ = run_loop([text_reply()])
     assert model.requests[0]["inference"] == INFERENCE_CONFIG
 

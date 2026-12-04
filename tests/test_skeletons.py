@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SKEL = ROOT / "tests" / "fixtures" / "skeletons"
 sys.path.insert(0, str(SKEL))
 
-from telemetry import validate_run_dir  # noqa: E402
+from evallab.telemetry import validate_run_dir  # noqa: E402
 import build  # noqa: E402
 
 SKELETON_DIRS = sorted(p for p in SKEL.iterdir() if p.is_dir() and (p / "manifest.json").exists())

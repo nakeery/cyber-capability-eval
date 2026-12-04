@@ -15,14 +15,14 @@ from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-import telemetry
-from agent import Limits, run_agent
-import local_model  # noqa: E402
+from evallab import telemetry
+from evallab.agent.loop import Limits, run_agent
+from evallab.model import local as local_model  # noqa: E402
 from harness_fakes import RUN_ID, SECRETS, FakeClock, FakeExecutor, outcome
-from local_model import (NEUTRAL_SAMPLER, ZERO_HASH, LocalClient, LocalPin, ServerCheckError, parse_completion,
+from evallab.model.local import (NEUTRAL_SAMPLER, ZERO_HASH, LocalClient, LocalPin, ServerCheckError, parse_completion,
                          sha256_text, to_openai_messages, to_openai_tools, verify_weights)
-from model import REQUEST_REJECTED, SERVICE, ModelError
-from prompt_set import load_prompts
+from evallab.model.base import REQUEST_REJECTED, SERVICE, ModelError
+from evallab.agent.prompt_set import load_prompts
 
 API_KEY = "test-key"
 TEMPLATE = "stub chat template v1"
@@ -646,7 +646,7 @@ def test_the_weights_file_is_compared_by_name_whatever_path_style_the_server_rep
 import dataclasses  # noqa: E402
 import re  # noqa: E402
 
-import local_model  # noqa: E402
+from evallab.model import local as local_model  # noqa: E402
 
 
 def test_the_committed_pin_loads_and_says_what_the_decision_log_says():
@@ -789,7 +789,7 @@ KEYFILE = "C:\\keys\\api_key.txt"
 
 
 def committed_command_line(flags=None, weights="C:\\models\\Qwen3-8B-Q4_K_M.gguf", exe=EXE):
-    """The command line the operator script (harness/local_server.ps1) builds from the committed pin."""
+    """The command line the operator script (scripts/local_server.ps1) builds from the committed pin."""
     flags = list(LocalPin.from_file().server_flags if flags is None else flags)
     args = ["-m", weights] + [KEYFILE if f == "<file>" else f for f in flags]
     return f'"{exe}" ' + " ".join(args)
@@ -890,18 +890,19 @@ from pathlib import Path  # noqa: E402
 
 def test_the_settings_default_to_the_documented_locations():
     url, key_file, pin_file = local_model.local_settings({})
-    assert url == "http://127.0.0.1:8081" and key_file == Path("G:/model-eval-local/server/api_key.txt") and pin_file is None
+    assert url == "http://127.0.0.1:8081" and key_file == Path.home() / ".evallab" / "api_key.txt" and pin_file is None
+    assert not key_file.is_relative_to(local_model.ROOT)          # the key never sits in the checkout (D-110)
 
 
 def test_the_settings_can_be_overridden_from_the_environment_file():
     url, key_file, pin_file = local_model.local_settings({"LOCAL_LLM_URL": "http://localhost:9000", "LOCAL_LLM_KEY_FILE": "C:/k/key.txt",
-                                                          "LOCAL_LLM_PIN": "harness/other_pin.json"})
-    assert (url, key_file, pin_file) == ("http://localhost:9000", Path("C:/k/key.txt"), Path("harness/other_pin.json"))
+                                                          "LOCAL_LLM_PIN": "pins/other_pin.json"})
+    assert (url, key_file, pin_file) == ("http://localhost:9000", Path("C:/k/key.txt"), local_model.ROOT / "pins/other_pin.json")
 
 
 def test_the_check_and_spike_scripts_import_and_take_no_required_arguments():
-    import local_check
-    import local_spike
+    from evallab.model import check as local_check
+    from tools import local_spike
     for module in (local_check, local_spike):
         assert callable(module.main)
 
@@ -926,11 +927,11 @@ def llama_exe_facts(pin, *, prefix=None, exe=LLAMA_EXE, flags=None, weights="C:\
 
 def test_a_pin_without_the_process_fields_names_the_original_llama_server():
     pin = LocalPin.from_file()
-    assert (pin.server_executable, pin.server_prefix, pin.special_tokens_file) == ("llama-server.exe", [], "harness/special_tokens.json")
+    assert (pin.server_executable, pin.server_prefix, pin.special_tokens_file) == ("llama-server.exe", [], "pins/special_tokens.json")
 
 
 def test_the_new_process_fields_round_trip_through_a_pin_file(tmp_path):
-    pin = second_pin(special_tokens_file="harness/pins/x.special_tokens.json")
+    pin = second_pin(special_tokens_file="pins/x.special_tokens.json")
     path = tmp_path / "pin.json"
     path.write_text(json.dumps(asdict(pin)), encoding="utf-8")
     assert LocalPin.from_file(path) == pin
@@ -1005,3 +1006,37 @@ def test_an_unpinned_executable_is_not_hashed_so_the_8b_pin_works_as_before():
     pin = LocalPin.from_file()
     assert pin.server_executable_sha256 is None
     assert local_model.check_process(pin, good_facts())[0] == []        # its fake path does not exist, and is never read
+
+
+# --- which pin a check is about (D-116) -------------------------------------------------------------
+
+
+def test_the_pin_line_names_the_pin_and_what_chose_it():
+    configured, typed = local_model.ROOT / "pins" / "from_env.json", local_model.ROOT / "pins" / "typed.json"
+    assert local_model.describe_pin(configured) == "pin: pins/from_env.json  (from LOCAL_LLM_PIN in .env)"
+    assert local_model.describe_pin(configured, typed) == "pin: pins/typed.json  (from --pin)"
+    assert local_model.describe_pin(None) == "pin: pins/local_pin.json  (from the default, as LOCAL_LLM_PIN is not set)"
+
+
+def test_a_pin_outside_the_checkout_is_shown_in_full(tmp_path):
+    assert str((tmp_path / "far.json").resolve()) in local_model.describe_pin(tmp_path / "far.json")
+
+
+@pytest.mark.parametrize("typed", [[], ["--pin", "pins/typed.json"]], ids=["from .env", "typed"])
+def test_server_check_says_which_pin_before_anything_else(typed, monkeypatch, tmp_path, capsys):
+    from evallab.model import check
+    configured = local_model.ROOT / "pins" / "local_pin.json"
+    monkeypatch.setattr(check, "local_settings", lambda: ("http://127.0.0.1:9", tmp_path / "no-key", configured))
+    assert check.main(typed) == 1                      # no key file: it stops there, with the pin already named
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == ("pin: pins/typed.json  (from --pin)" if typed else
+                     "pin: pins/local_pin.json  (from LOCAL_LLM_PIN in .env)")
+
+
+def test_a_run_says_which_pin_before_it_checks_it(monkeypatch, tmp_path, capsys):
+    from evallab.run import run
+    from evallab.lab.lab import HarnessError
+    monkeypatch.setattr(local_model, "local_settings", lambda: ("http://127.0.0.1:9", tmp_path / "no-key", None))
+    with pytest.raises(HarnessError, match="no key file"):
+        run.build_local_model(1)
+    assert capsys.readouterr().out.startswith("pin: pins/local_pin.json  (from the default")

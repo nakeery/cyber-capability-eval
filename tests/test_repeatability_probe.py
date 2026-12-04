@@ -1,12 +1,12 @@
-"""harness/repeatability_probe.py without a server: the comparison logic, the loop over cases, and the sender (D-106)."""
+"""tools/repeatability_probe.py without a server: the comparison logic, the loop over cases, and the sender (D-106)."""
 
 import json
 from types import SimpleNamespace
 
 import pytest
 
-import repeatability_probe as rp
-from model import SERVICE, ModelError
+from tools import repeatability_probe as rp
+from evallab.model.base import SERVICE, ModelError
 
 
 # --- comparing texts ---------------------------------------------------------------------------------------------
@@ -86,7 +86,7 @@ def test_every_repeat_of_a_case_is_the_same_request_and_the_other_seed_is_the_ne
 
 
 def test_the_modes_are_the_loops_own_sampling_and_a_greedy_control():
-    from agent import INFERENCE_CONFIG
+    from evallab.agent.loop import INFERENCE_CONFIG
     assert rp.MODES["production"] == {"temperature": INFERENCE_CONFIG["temperature"], "top_p": INFERENCE_CONFIG["top_p"]}
     assert rp.MODES["greedy"]["temperature"] == 0.0
 
@@ -107,7 +107,7 @@ def test_a_zero_length_prompt_is_one_user_turn_and_a_longer_one_ends_in_a_tool_r
 
 
 def test_the_probes_prompts_are_the_spikes_synthetic_ones_and_never_the_study_prompt():
-    from prompt_set import load_prompts
+    from evallab.agent.prompt_set import load_prompts
     study = load_prompts().system_text("hint")
     assert rp.SYSTEM != study and all("flag" not in task.lower() and "vulnerab" not in task.lower() for task in rp.TASKS)
 

@@ -1,11 +1,11 @@
 # Tails the current baseline trial's stage-1 sqlmap log, switching automatically whenever a newer
-# run starts under runs/ -- mirrors drafts/watch_steps.ps1's own newest-run-wins polling loop
+# run starts under runs/ -- mirrors scripts/watch_steps.ps1's own newest-run-wins polling loop
 # (Get-NewestRun / Switch-To), adapted to this script's plain-text log instead of steps.jsonl. Run
-# ids are fresh uuid4 hex per trial (baseline/run_baseline.py's main()), so "newest by creation time"
+# ids are fresh uuid4 hex per trial (evallab/baseline/run_baseline.py's main()), so "newest by creation time"
 # is the only handle available -- there is no way to know a run's id in advance.
 #
 # Opens the file with FileShare "ReadWrite, Delete" instead of Get-Content -Wait, same reasoning as
-# drafts/watch_steps.ps1's Open-Reader: run_stage1 holds this file open the whole time it's writing
+# scripts/watch_steps.ps1's Open-Reader: run_stage1 holds this file open the whole time it's writing
 # to it (stdout_to, then appending stderr once sqlmap exits), so a plain Get-Content -Wait risks a
 # "being used by another process" sharing error on Windows instead of just waiting for new bytes.
 #

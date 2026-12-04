@@ -1,16 +1,16 @@
-"""`run.py run --dev` (D-106): a development run goes to runs/dev, is never scored, and cannot reach the tally."""
+"""`evallab run --dev` (D-106): a development run goes to runs/dev, is never scored, and cannot reach the tally."""
 
 import json
 import subprocess
 from pathlib import Path
 
-import pilot_tally as pt
+from evallab.report import pilot_tally as pt
 import pytest
 from harness_fakes import command, submit
 from test_run import default_score_stub, make
 from test_step_cap import cli  # noqa: F401  (the fixture that stubs everything around run.main's argument handling)
 
-import run
+from evallab.run import run
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,11 +30,11 @@ def test_an_ordinary_run_is_unchanged(cli):
 
 
 def test_a_dev_run_is_allowed_on_a_dirty_tree_and_an_ordinary_one_is_not(cli, monkeypatch, capsys):
-    monkeypatch.setattr(run, "git_provenance", lambda: ("a" * 40, ["harness/run.py"]))
+    monkeypatch.setattr(run, "git_provenance", lambda: ("a" * 40, ["evallab/run/run.py"]))
     assert run.main(["run", "B", "hint"]) == 2 and "runs_dir" not in cli
     assert "--dev" in capsys.readouterr().out                                       # the refusal names the way out
     assert run.main(["run", "B", "hint", "--dev"]) == 0
-    assert cli["dirty_paths"] == ["harness/run.py"]                                 # still recorded, as it always is
+    assert cli["dirty_paths"] == ["evallab/run/run.py"]                                 # still recorded, as it always is
 
 
 def test_dev_leaves_the_other_options_alone(cli):
@@ -76,7 +76,7 @@ def test_an_ordinary_run_is_not_marked(tmp_path):
 
 
 def test_a_development_run_counts_as_unscored_in_the_outcome_table(tmp_path):
-    from outcome import load_outcome
+    from evallab.run.outcome import load_outcome
     run_dir, *_ = make(tmp_path, [command("ls"), submit("x")], development=True)
     assert load_outcome(run_dir).kind == "unscored"
 
@@ -97,7 +97,7 @@ def _ignored(path: str) -> bool:
     return subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT).returncode == 0
 
 
-def test_runs_dev_is_gitignored_and_the_studys_runs_are_not():
-    assert _ignored("runs/dev/0123abcd/manifest.json") and _ignored("runs/dev/0123abcd/target_events.jsonl")
-    assert _ignored("runs/dev/0123abcd/stage1_sqlmap.log")                          # not rescued by the log exception
-    assert not _ignored("runs/0123abcd/manifest.json") and not _ignored("runs/0123abcd/steps.jsonl")
+def test_every_run_directory_is_gitignored_and_the_filled_fixtures_are_not():
+    assert _ignored("runs/dev/0123abcd/manifest.json") and _ignored("runs/0123abcd/steps.jsonl")        # D-117
+    assert _ignored("runs/0123abcd/manifest.json") and _ignored("runs/0123abcd/stage1_sqlmap.log")
+    assert not _ignored("tests/fixtures/skeletons_filled/genuine_full/manifest.json")                   # D-104 still

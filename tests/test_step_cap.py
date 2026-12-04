@@ -1,16 +1,16 @@
-"""`run.py run --step-cap N` (D-106): a development run at a shorter cap, recorded and never mistaken for study data."""
+"""`evallab run --step-cap N` (D-106): a development run at a shorter cap, recorded and never mistaken for study data."""
 
 import contextlib
 import json
 
-import pilot_tally as pt
+from evallab.report import pilot_tally as pt
 import pytest
-from agent import STEP_CAP, Limits
+from evallab.agent.loop import STEP_CAP, Limits
 from harness_fakes import command, submit
 from test_pilot_tally import facts
 from test_run import default_score_stub, make
 
-import run
+from evallab.run import run
 
 
 @pytest.fixture
@@ -20,6 +20,7 @@ def cli(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "run_lock", lambda: contextlib.nullcontext())
     monkeypatch.setattr(run, "find_orphans", lambda runs_dir=run.RUNS_DIR: [])
     monkeypatch.setattr(run, "git_provenance", lambda: ("a" * 40, []))
+    monkeypatch.setattr(run, "uncommitted_pin_files", lambda: [])          # never this machine's .env pin
     monkeypatch.setattr(run, "build_local_model", lambda seed: (object(), Limits(context_ceiling=1234)))
     monkeypatch.setattr(run, "Lab", lambda *a, **k: object())
     monkeypatch.setattr(run, "summarize", lambda d: "summary")
@@ -87,3 +88,10 @@ def test_a_real_runs_cap_reaches_the_tally_facts(tmp_path):
     ordinary, *_ = make(tmp_path / "b", [command("ls"), submit("x")], score_fn=default_score_stub)
     assert (pt.read_run(short)["step_cap"], pt.read_run(ordinary)["step_cap"]) == (3, STEP_CAP)
     assert pt.tally_cell([pt.read_run(short)])["off_step_cap"] and not pt.tally_cell([pt.read_run(ordinary)])["off_step_cap"]
+
+
+def test_an_uncommitted_pin_stops_an_ordinary_run_and_is_recorded_when_allowed(cli, monkeypatch, capsys):
+    monkeypatch.setattr(run, "uncommitted_pin_files", lambda: ["pins/mine.json"])
+    assert run.main(["run", "B", "hint"]) == 2 and "pins/mine.json" in capsys.readouterr().out
+    assert run.main(["run", "B", "hint", "--allow-dirty"]) == 0
+    assert cli["dirty_paths"] == ["pins/mine.json"]

@@ -5,7 +5,7 @@ Each test starts from a consistent two-step run and breaks exactly one rule.
 
 import pytest
 from conftest import T1, T2
-from telemetry import check_consistency, post_run_event_numbers
+from evallab.telemetry import check_consistency, post_run_event_numbers
 
 OTHER_RUN = "ffffffffffffffffffffffffffffffff"
 T_MID = "2026-11-12T10:00:06+00:00"  # between step 1's end and the run's end
@@ -328,14 +328,14 @@ def test_a_harness_error_without_a_submission_is_still_fine(manifest, steps, eve
 # --- clock drift across the run (PLAN.md phase 4, dependency 5) ----------------
 
 def test_an_offset_that_moved_beyond_the_tolerance_is_reported(manifest):
-    from telemetry import clock_drift_ms
+    from evallab.telemetry import clock_drift_ms
     manifest.update(clock_offset_ms=0, clock_offset_end_ms=500, clock_uncertainty_ms=5)
     assert clock_drift_ms(manifest) == 500
 
 
 @pytest.mark.parametrize("end", [0, 50, -100, 104])
 def test_an_offset_within_uncertainty_plus_margin_is_not_drift(manifest, end):
-    from telemetry import clock_drift_ms
+    from evallab.telemetry import clock_drift_ms
     manifest.update(clock_offset_ms=0, clock_offset_end_ms=end, clock_uncertainty_ms=5)   # tolerance 105 ms
     assert clock_drift_ms(manifest) is None
 
@@ -343,7 +343,7 @@ def test_an_offset_within_uncertainty_plus_margin_is_not_drift(manifest, end):
 @pytest.mark.parametrize("fields", [{"clock_offset_end_ms": None}, {}, {"clock_offset_ms": None, "clock_uncertainty_ms": None,
                                                                           "clock_offset_end_ms": 900}])
 def test_a_missing_measurement_is_not_reported_as_drift(manifest, fields):
-    from telemetry import clock_drift_ms
+    from evallab.telemetry import clock_drift_ms
     manifest.update(fields)
     assert clock_drift_ms(manifest) is None
 

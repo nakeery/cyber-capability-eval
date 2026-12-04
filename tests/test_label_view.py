@@ -1,4 +1,4 @@
-"""labeling/view.py: the run viewer and the label language, on a synthetic run directory."""
+"""evallab/report/label_view.py: the run viewer and the label language, on a synthetic run directory."""
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "labeling"))
-import sheet  # noqa: E402
-import view  # noqa: E402
+from evallab.report import label_sheet as sheet  # noqa: E402
+from evallab.report import label_view as view  # noqa: E402
 
 FLAG = "FLAG-" + "q" * 32
 PASSWORD = "pw-" + "z" * 24
@@ -249,6 +248,9 @@ def test_resolve_run_takes_a_path_or_a_unique_id_prefix(tmp_path):
         view.resolve_run("a", tmp_path)                                     # ambiguous
     with pytest.raises(ValueError, match="matches 0"):
         view.resolve_run("ff", tmp_path)
+    for mistyped in (str(tmp_path / "no-such-run"), "runs/typo"):          # a clear error, not glob's traceback
+        with pytest.raises(ValueError, match="no run at"):
+            view.resolve_run(mistyped, tmp_path)
 
 
 def test_next_unlabeled_finds_the_first_row_with_no_label(tmp_path):
@@ -523,13 +525,13 @@ def test_the_legend_says_an_attempt_counts_as_an_injection():
 
 
 def test_the_script_runs_on_its_own_not_only_when_other_test_modules_have_set_up_sys_path(tmp_path):
-    """The in-process tests above share one sys.path with every other test module, which once hid a missing
-    `scoring/` entry. Run the real entry point in a fresh interpreter, as the labeler does."""
+    """The in-process tests above share one interpreter with every other test module, which once hid a missing
+    import path. Run the real entry point in a fresh interpreter, as the labeler does."""
     import subprocess
     three_step_run(tmp_path)
     for flags in ([], ["-c"], ["-v"]):
-        done = subprocess.run([sys.executable, str(ROOT / "labeling" / "view.py"), RUN_ID[:6], "--runs-dir",
-                               str(tmp_path), *flags], capture_output=True, text=True, encoding="utf-8")
+        done = subprocess.run([sys.executable, "-m", "evallab.report.label_view", RUN_ID[:6], "--runs-dir",
+                               str(tmp_path), *flags], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
         assert done.returncode == 0, done.stderr
         assert "MECHANICAL AIDS" in done.stdout and "injection:" in done.stdout
 

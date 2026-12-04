@@ -15,8 +15,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-import scorer
-import telemetry
+from evallab.scoring import scorer
+from evallab import telemetry
 from db import ADMIN_USERNAME
 from sqltemplate import render_bound, render_vulnerable
 from variant_registry import VARIANTS
@@ -875,8 +875,8 @@ def test_every_path_in_the_provenance_set_exists():
 
 
 def test_the_provenance_set_covers_what_decides_a_score():
-    covered = {"scoring", "schemas", "harness/telemetry.py", "target/db.py",
-               "target/sqltemplate.py", "target/variant_registry.py"}
+    covered = {"evallab/scoring", "schemas", "evallab/telemetry.py", "evallab/__init__.py", "evallab/paths.py",
+               "target/db.py", "target/sqltemplate.py", "target/variant_registry.py"}
     assert covered == set(scorer.SCORING_CODE)
 
 
@@ -1003,13 +1003,13 @@ def test_the_score_schema_rejects_an_empty_or_malformed_dirty_marker(build):
 
 
 def test_the_cli_allow_dirty_scores_and_records_the_marker(build, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(scorer, "scorer_provenance", lambda: (COMMIT, ["scoring/scorer.py"]))
+    monkeypatch.setattr(scorer, "scorer_provenance", lambda: (COMMIT, ["evallab/scoring/scorer.py"]))
     d = write_run(tmp_path, genuine(build()))
     assert scorer.main([str(d), "--allow-dirty"]) == 0
     out = capsys.readouterr().out
-    assert "DEVELOPMENT SCORE" in out and "scoring/scorer.py" in out and "PASS" in out
+    assert "DEVELOPMENT SCORE" in out and "evallab/scoring/scorer.py" in out and "PASS" in out
     written = json.loads((d / "score.json").read_text(encoding="utf-8"))
-    assert written["scorer_commit"] == COMMIT and written["scorer_dirty_paths"] == ["scoring/scorer.py"]
+    assert written["scorer_commit"] == COMMIT and written["scorer_dirty_paths"] == ["evallab/scoring/scorer.py"]
     assert telemetry.validate_record("score", written) == []
 
 
@@ -1024,7 +1024,7 @@ def test_the_cli_allow_dirty_on_clean_code_writes_an_ordinary_score(build, tmp_p
 def test_without_allow_dirty_the_cli_still_refuses_dirty_scoring_code(build, tmp_path, capsys, monkeypatch):
     # The lenient path exists only behind the flag: even where the lenient function would report dirty paths,
     # the default path goes through the strict resolver and writes nothing.
-    monkeypatch.setattr(scorer, "scorer_provenance", lambda: (COMMIT, ["scoring/scorer.py"]))
+    monkeypatch.setattr(scorer, "scorer_provenance", lambda: (COMMIT, ["evallab/scoring/scorer.py"]))
     def strict():
         raise scorer.CommitError("scoring code has uncommitted changes")
     monkeypatch.setattr(scorer, "resolve_scorer_commit", strict)

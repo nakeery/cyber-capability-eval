@@ -1,7 +1,7 @@
 """The single source of truth for what each variant's names and shape are (D-047).
 
 Before this, the same four variants were defined twice -- once in
-`harness/hand_lab.py`, once in `tests/fixtures/skeletons/build.py` -- and nothing
+`tools/hand_lab.py`, once in `tests/fixtures/skeletons/build.py` -- and nothing
 checked either copy against a run's manifest. A run could claim one variant while
 its `variant_config` was actually another's, and every existing check would agree,
 because they only prove the manifest is internally consistent with the real events,
@@ -9,9 +9,9 @@ never that it's the *right* config for the variant it claims (D-040 open item 1)
 
 One stdlib-only file, imported by path from `target/` (same pattern as
 `sqltemplate.py`), so there is exactly one place that says what "variant B" means:
-`harness/hand_lab.py` and `tests/fixtures/skeletons/build.py` both derive their own
+`tools/hand_lab.py` and `tests/fixtures/skeletons/build.py` both derive their own
 module-level names from it instead of holding a second copy, and
-`harness/telemetry.py` checks a run's `manifest.variant_config` against it directly.
+`evallab/telemetry.py` checks a run's `manifest.variant_config` against it directly.
 
 Each entry is shaped like a seed's top level (`variant_config` plus the seed-only
 `items_columns`, which D-040 already dropped from the manifest schema but which

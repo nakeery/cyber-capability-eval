@@ -5,14 +5,10 @@ Sample values are deliberately neutral (no payloads, no real secrets).
 """
 
 import copy
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "target"))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scoring"))
+import evallab  # noqa: E402, F401  (puts target/ on sys.path, for the tests that import its modules)
 
 RUN_ID = "0123456789abcdef0123456789abcdef"
 SHA = "sha256:" + "a" * 64
@@ -171,10 +167,10 @@ def lab_lock():
 
     Lab resources are global: `Lab.sweep` removes EVERY lab stack, and `execute_run` sweeps first. The CLI
     takes `run_lock` for a run and for `sweep`, but a test that calls `Lab` or `execute_run` directly never
-    did, so a `run.py sweep` (or a real run) overlapping a Docker test removed the test's live lab, and the
+    did, so an `evallab sweep` (or a real run) overlapping a Docker test removed the test's live lab, and the
     test's own sweep would remove a real run's. Holding the same lock here makes either overlap fail at once
     with the lock's own message ("another harness is running") instead of silently killing a lab. A stale lock
     from a killed pytest is deleted by hand, as for the CLI."""
-    from run import run_lock
+    from evallab.run.run import run_lock
     with run_lock():
         yield

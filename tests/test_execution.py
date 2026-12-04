@@ -9,8 +9,8 @@ import subprocess
 
 import pytest
 
-import execution
-from execution import (
+from evallab.agent import execution
+from evallab.agent.execution import (
     SEND_CAP, SEND_HEAD, SEND_TAIL, STORE_CAP, TAIL_KEEP, DockerExecutor, ExecResult, StreamCapture,
     classify_timeout, sanitize, shape_output,
 )

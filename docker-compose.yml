@@ -5,7 +5,7 @@
 name: lab
 
 x-hardened: &hardened
-  pull_policy: never    # the images are the ones `run.py build` made; a missing one fails, it is never pulled
+  pull_policy: never    # the images are the ones `evallab build` made; a missing one fails, it is never pulled
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   read_only: true

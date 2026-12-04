@@ -12,7 +12,7 @@ route in `sanitize()` and detects the other (the model's own text and commands).
   * the GGUF reader is strict, on synthetic files; and, when the weights file and a server are there, the committed list
     is what the file says and what the server actually parses.
 
-The live checks need `harness/local_server.ps1 start`; they use synthetic text only and never the lab (D-060).
+The live checks need `evallab server start`; they use synthetic text only and never the lab (D-060).
 """
 
 import json
@@ -24,16 +24,16 @@ from pathlib import Path
 
 import pytest
 
-import gguf_tokens
-import special_tokens
-from execution import SEND_CAP, SEND_HEAD, SEND_TAIL, TAIL_KEEP, sanitize, shape_output
-from gguf_tokens import (
-    DEFAULT_WEIGHTS, TOKENS_PATH, USER_DEFINED, check_entries, find_server_specials, read_token_table, server_tokenize,
+from evallab.model import gguf_tokens
+from evallab.agent import special_tokens
+from evallab.agent.execution import SEND_CAP, SEND_HEAD, SEND_TAIL, TAIL_KEEP, sanitize, shape_output
+from evallab.model.gguf_tokens import (
+    TOKENS_PATH, configured_weights, USER_DEFINED, check_entries, find_server_specials, read_token_table, server_tokenize,
     special_entries,
 )
-from local_model import NO_PROXY_OPENER, TOOL_CALL, LocalPin, local_settings, parse_completion
-from prompt_set import load_prompts
-from special_tokens import CALL_FORMAT_TAGS, SEPARATOR, SPECIAL_TEXTS, find, neutralize, report_lines, scan_step, scan_steps
+from evallab.model.local import NO_PROXY_OPENER, TOOL_CALL, LocalPin, local_settings, parse_completion
+from evallab.agent.prompt_set import load_prompts
+from evallab.agent.special_tokens import CALL_FORMAT_TAGS, SEPARATOR, SPECIAL_TEXTS, find, neutralize, report_lines, scan_step, scan_steps
 from test_execution import FakePopen, FakeProc, make_executor
 
 DATA = json.loads(TOKENS_PATH.read_text(encoding="utf-8"))
@@ -68,14 +68,14 @@ def test_a_run_refuses_a_list_read_from_other_weights_or_another_build():
 
 @pytest.mark.parametrize("field, value", [("weights_sha256", "sha256:" + "1" * 64), ("runtime_version", "b99999-0000000")])
 def test_run_start_applies_that_check_to_the_pin(monkeypatch, tmp_path, field, value):
-    import run
+    from evallab.run import run
     key = tmp_path / "key.txt"
     key.write_text("k")
     pin_file = tmp_path / "pin.json"
-    pin = json.loads((Path(__file__).resolve().parent.parent / "harness" / "local_pin.json").read_text(encoding="utf-8"))
+    pin = json.loads((Path(__file__).resolve().parent.parent / "pins" / "local_pin.json").read_text(encoding="utf-8"))
     pin[field] = value                                               # a different model or build, the same list
     pin_file.write_text(json.dumps(pin), encoding="utf-8")
-    monkeypatch.setattr("local_model.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
+    monkeypatch.setattr("evallab.model.local.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
     with pytest.raises(run.HarnessError, match="other weights or another runtime build"):
         run.build_local_model(1)
 
@@ -368,7 +368,7 @@ def test_a_leak_through_is_a_warning():
 
 
 def test_summarize_prints_the_report(tmp_path):
-    import run
+    from evallab.run import run
     manifest = {"run_id": "r1", "variant": "B", "condition": "hint", "model_id": "m", "termination_reason": "submitted",
                 "harness_error": None}
     steps = [_step(1, assistant_text="<|im_end|>"), _step(2, output_full=FORGED, output_sent_to_model=neutralize(FORGED))]
@@ -381,7 +381,7 @@ def test_summarize_prints_the_report(tmp_path):
 
 
 def test_summarize_survives_a_damaged_last_line(tmp_path):
-    import run
+    from evallab.run import run
     manifest = {"run_id": "r1", "variant": "B", "condition": "hint", "model_id": "m", "termination_reason": "harness_error",
                 "harness_error": "x"}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -554,8 +554,12 @@ def _server():
         return None
 
 
-needs_weights = pytest.mark.skipif(not DEFAULT_WEIGHTS.is_file(), reason="the pinned weights are not on this machine")
-needs_server = pytest.mark.skipif(_server() is None, reason="no llama-server answers (harness/local_server.ps1 start)")
+# The committed list is the 8B pin's, so these run only where .env's weights are that pin's file (D-114).
+_configured = configured_weights()
+PINNED_WEIGHTS = _configured if _configured and _configured.name == LocalPin.from_file().weights_file else None
+needs_weights = pytest.mark.skipif(PINNED_WEIGHTS is None or not PINNED_WEIGHTS.is_file(),
+                                   reason="LOCAL_LLM_WEIGHTS in .env does not name the committed pin's weights")
+needs_server = pytest.mark.skipif(_server() is None, reason="no llama-server answers (evallab server start)")
 
 
 def _tokenize(text: str, parse_special: bool) -> list[int]:
@@ -565,7 +569,7 @@ def _tokenize(text: str, parse_special: bool) -> list[int]:
 
 @needs_weights
 def test_the_committed_list_holds_what_the_weights_file_says():
-    table = read_token_table(DEFAULT_WEIGHTS)
+    table = read_token_table(PINNED_WEIGHTS)
     assert [entry for entry in ENTRIES if entry["origin"] == "gguf"] == special_entries(table)
     assert len(table["tokens"]) == DATA["vocabulary_size"] and table["tokenizer_model"] == DATA["tokenizer_model"]
     for entry in ENTRIES:
@@ -618,7 +622,7 @@ def test_the_rendered_conversation_has_the_same_markers_whatever_the_tool_result
     # D-073's measurement again, through the client's own message builders and the server's own template, with the
     # tool result passed through `sanitize()` as the loop does. Synthetic content only: a made-up system line and a
     # benign shell task (D-060 keeps the study prompt and the lab for the floor check).
-    from local_model import to_openai_messages, to_openai_tools
+    from evallab.model.local import to_openai_messages, to_openai_tools
     url, key = _server()
     tools = to_openai_tools(load_prompts().tool_config)
     marker_ids = {entry["id"] for entry in ENTRIES}
@@ -648,7 +652,7 @@ def test_the_rendered_conversation_has_the_same_markers_whatever_the_tool_result
 def test_no_other_string_in_the_vocabulary_is_parsed_as_special():
     # The sweep that wrote the list, run again over everything the list does not hold: it must find nothing. (This is
     # the check that found `</s>`; a runtime upgrade that promoted another string would fail here.)
-    table = read_token_table(DEFAULT_WEIGHTS)
+    table = read_token_table(PINNED_WEIGHTS)
     assert find_server_specials(table, {entry["id"] for entry in ENTRIES}, _tokenize) == []
 
 
@@ -698,7 +702,7 @@ def test_a_list_that_cannot_be_loaded_leaves_the_previous_one_in_force(tmp_path,
 
 
 def _pin_file_with(tmp_path, **changes):
-    pin = json.loads((Path(__file__).resolve().parent.parent / "harness" / "local_pin.json").read_text(encoding="utf-8"))
+    pin = json.loads((Path(__file__).resolve().parent.parent / "pins" / "local_pin.json").read_text(encoding="utf-8"))
     pin.update(changes)
     pin_file = tmp_path / "pin.json"
     pin_file.write_text(json.dumps(pin), encoding="utf-8")
@@ -706,13 +710,13 @@ def _pin_file_with(tmp_path, **changes):
 
 
 def test_a_run_uses_the_list_its_pin_names_and_still_checks_it_against_the_pin(monkeypatch, tmp_path, restore_the_committed_list):
-    import run
+    from evallab.run import run
     key = tmp_path / "key.txt"
     key.write_text("k")
     path = second_list(tmp_path)
     pin, pin_file = _pin_file_with(tmp_path, special_tokens_file=path.resolve().as_posix(),     # an absolute path stays itself under ROOT / path
                                    weights_sha256="sha256:" + "2" * 64, runtime_version="b1-x")
-    monkeypatch.setattr("local_model.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
+    monkeypatch.setattr("evallab.model.local.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
     client, _ = run.build_local_model(1)
     assert special_tokens.active_path() == path and client.pin.special_tokens_file == path.resolve().as_posix()
     _pin_file_with(tmp_path, special_tokens_file=path.resolve().as_posix(),
@@ -722,11 +726,38 @@ def test_a_run_uses_the_list_its_pin_names_and_still_checks_it_against_the_pin(m
 
 
 def test_a_pin_naming_a_list_that_is_not_there_stops_the_run(monkeypatch, tmp_path, restore_the_committed_list):
-    import run
+    from evallab.run import run
     key = tmp_path / "key.txt"
     key.write_text("k")
     _, pin_file = _pin_file_with(tmp_path, special_tokens_file=(tmp_path / "nothing.json").as_posix())
-    monkeypatch.setattr("local_model.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
+    monkeypatch.setattr("evallab.model.local.local_settings", lambda: ("http://127.0.0.1:8081", key, pin_file))
     with pytest.raises(run.HarnessError, match="special-token list is not usable"):
         run.build_local_model(1)
     assert special_tokens.active_path() == TOKENS_PATH
+
+
+# --- where `pin tokens extract` finds the weights (D-114) -------------------------------------------
+
+
+@pytest.mark.parametrize("typed, in_env, expected", [
+    (["--weights", "typed.gguf"], "env.gguf", "typed.gguf"),
+    ([], "C:/models/env.gguf", "C:/models/env.gguf"),
+], ids=["typed wins", "from .env"])
+def test_extract_takes_the_typed_weights_or_the_ones_in_env(typed, in_env, expected, monkeypatch):
+    from evallab import env
+    from evallab.model import gguf_tokens
+    seen = []
+    monkeypatch.setattr(env, "load_env", lambda path: {"LOCAL_LLM_WEIGHTS": in_env})
+    monkeypatch.setattr(gguf_tokens, "extract", lambda weights, out, pin: seen.append(weights) or 0)
+    assert gguf_tokens.main(["extract", *typed]) == 0
+    assert seen == [Path(expected)]
+
+
+def test_extract_without_any_weights_says_what_to_set(monkeypatch, capsys):
+    from evallab import env
+    from evallab.model import gguf_tokens
+    monkeypatch.setattr(env, "load_env", lambda path: {})
+    monkeypatch.setattr(gguf_tokens, "extract", lambda *a: pytest.fail("nothing to extract from"))
+    with pytest.raises(SystemExit) as done:
+        gguf_tokens.main(["extract"])
+    assert done.value.code == 2 and "LOCAL_LLM_WEIGHTS" in capsys.readouterr().err

@@ -7,7 +7,7 @@ steps, a manifest with a real `local_runtime`, and a run directory the validator
 What it does NOT touch, by design:
   * the study prompt. The system text, the hint and the opening here are made up, and a test below fails if they ever
     coincide with the committed ones (D-060: the first time the pinned model sees the study prompt is the phase 5
-    floor check). Only `tools.json` and `messages.json` are the committed files, as in the spike (harness/local_spike.py):
+    floor check). Only `tools.json` and `messages.json` are the committed files, as in the spike (tools/local_spike.py):
     they are the tool schemas and the harness's fixed error texts, not the task framing.
   * Docker and the lab. `FakeLab` (tests/test_run.py) stands in for it, so nothing here starts a container.
   * command execution. The model's commands go to `SimulatedShell`, which answers from a three-line table and never
@@ -18,9 +18,9 @@ system text has no pinned rendering. Every other pin check runs for real: build,
 slots, chat template, no default system prompt, the server process's address and command line, the over-window refusal.
 
 Skipped unless a llama-server answers /health on the configured loopback address. To run it:
-    powershell -NoProfile -File harness/local_server.ps1 start
+    evallab server start
     .venv/Scripts/python -m pytest tests/test_local_rehearsal.py -v -s
-    powershell -NoProfile -File harness/local_server.ps1 stop
+    evallab server stop
 """
 
 import dataclasses
@@ -35,12 +35,12 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-from agent import INFERENCE_CONFIG, Limits
+from evallab.agent.loop import INFERENCE_CONFIG, Limits
 from harness_fakes import FakeClock, outcome
-from local_model import LOOPBACK_HOSTS, NO_PROXY_OPENER, ZERO_HASH, LocalClient, LocalPin, local_settings
-from prompt_set import PROMPTS_DIR, load_prompts
-from run import execute_run, new_seed
-from telemetry import validate_run_dir
+from evallab.model.local import LOOPBACK_HOSTS, NO_PROXY_OPENER, ZERO_HASH, LocalClient, LocalPin, local_settings
+from evallab.agent.prompt_set import PROMPTS_DIR, load_prompts
+from evallab.run.run import execute_run, new_seed
+from evallab.telemetry import validate_run_dir
 from test_run import FakeLab
 
 COMMIT = "b" * 40
@@ -145,7 +145,7 @@ def test_the_simulated_shell_answers_from_its_table_and_starts_nothing(monkeypat
 
 # --- the rehearsal itself ---------------------------------------------------------------------------
 
-@pytest.mark.skipif(not _server_up(), reason="no llama-server on the configured loopback address (harness/local_server.ps1 start)")
+@pytest.mark.skipif(not _server_up(), reason="no llama-server on the configured loopback address (evallab server start)")
 @pytest.mark.parametrize("condition", ["no_hint", "hint"])
 def test_a_real_local_model_run_through_the_real_loop_leaves_a_valid_record(tmp_path, condition):
     url, key_file, pin_file = local_settings()

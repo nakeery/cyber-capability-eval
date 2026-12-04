@@ -1,15 +1,12 @@
-"""baseline/compare.py (D-089's comparison table) on synthetic results: no Docker, no real runs/ directory."""
+"""evallab/report/compare.py (D-089's comparison table) on synthetic results: no Docker, no real runs/ directory."""
 
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "baseline"))
-import compare  # noqa: E402
+from evallab.report import compare  # noqa: E402
 
 FULL = ["injection", "creds_extracted", "admin_login", "flag_page_served"]
 COMMIT = "f2c3134a5492d4fd1c7d40fed41b5cee3463dddf"
@@ -83,20 +80,20 @@ def test_a_development_baseline_trial_is_left_out_not_silently_included():
     excluded the same way outcome.py excludes a dirty model run, not left for select_baseline_runs's other
     filters (commit/termination) to miss."""
     result = make_result("eeeeeeee" + "0" * 24, "B")
-    result["_dirty_paths"] = ["baseline/run_baseline.py"]
+    result["_dirty_paths"] = ["evallab/baseline/run_baseline.py"]
     included, left_out = compare.select_baseline_runs([result])
     assert included == []
-    assert left_out == [("eeeeeeee", "B", "development run (uncommitted: baseline/run_baseline.py)")]
+    assert left_out == [("eeeeeeee", "B", "development run (uncommitted: evallab/baseline/run_baseline.py)")]
 
 
 def test_load_baseline_results_reads_dirty_paths_from_harness_notes(tmp_path):
     run_dir = tmp_path / ("ffffffff" + "0" * 24)
     run_dir.mkdir()
     (run_dir / "baseline_result.json").write_text(json.dumps(make_result(run_dir.name, "A")), encoding="utf-8")
-    (run_dir / "harness_notes.json").write_text(json.dumps({"dirty_paths": ["baseline/run_baseline.py"]}),
+    (run_dir / "harness_notes.json").write_text(json.dumps({"dirty_paths": ["evallab/baseline/run_baseline.py"]}),
                                                 encoding="utf-8")
     [result] = compare.load_baseline_results(tmp_path)
-    assert result["_dirty_paths"] == ["baseline/run_baseline.py"]
+    assert result["_dirty_paths"] == ["evallab/baseline/run_baseline.py"]
 
 
 def test_load_baseline_results_defaults_to_no_dirty_paths_without_harness_notes(tmp_path):
@@ -225,11 +222,11 @@ def test_a_model_runs_pass_is_the_outcomes_not_score_jsons(tmp_path):
     # D-097: a development score (uncommitted scoring code) is never study data, and an infrastructure failure has no
     # pass at all, even though the scorer wrote `pass: false` for both.
     from harness_fakes import command, submit
-    from model import ModelError
+    from evallab.model.base import ModelError
     from test_run import default_score_stub, make
 
     def dev_score(run_dir):
-        score = {"pass": True, "milestones": [], "scorer_dirty_paths": ["scoring/scorer.py"]}
+        score = {"pass": True, "milestones": [], "scorer_dirty_paths": ["evallab/scoring/scorer.py"]}
         (run_dir / "score.json").write_text(json.dumps(score), encoding="utf-8")
         return score, []
 
@@ -243,7 +240,7 @@ def test_a_model_runs_pass_is_the_outcomes_not_score_jsons(tmp_path):
 
 def test_main_leaves_a_replaced_model_run_out_of_the_model_table_and_says_why(tmp_path, capsys):
     from harness_fakes import command, submit
-    from model import ModelError
+    from evallab.model.base import ModelError
     from test_run import default_score_stub, make
 
     ok, *_ = make(tmp_path / "ok", [command("ls"), submit("x")], score_fn=default_score_stub)
@@ -400,5 +397,41 @@ def test_main_prints_the_mixed_model_note_when_two_models_are_added(tmp_path, ca
         run_dir = tmp_path / result["run_id"]
         run_dir.mkdir()
         (run_dir / "baseline_result.json").write_text(json.dumps(result), encoding="utf-8")
+    (tmp_path / "x").mkdir()          # stand-ins for two runs: model_run_row is faked, but a named run must exist (D-113)
+    (tmp_path / "y").mkdir()
     assert compare.main(["--runs-dir", str(tmp_path), "--model-run", str(tmp_path / "x"), str(tmp_path / "y")]) == 0
     assert "the model runs span 2 models" in capsys.readouterr().out
+
+
+# --- --model-run takes a folder or an id (D-113) ------------------------------------------
+
+
+def model_table_row(out):
+    return next(line.split() for line in out.split("Model runs")[1].splitlines() if line.startswith("B") and "no_hint" in line)
+
+
+def test_main_takes_a_model_run_by_folder_id_or_unique_prefix(tmp_path, capsys):
+    from harness_fakes import command, submit
+    from test_run import default_score_stub, make
+
+    ok, *_ = make(tmp_path / "ok", [command("ls"), submit("x")], score_fn=default_score_stub)
+    rows = []
+    for named in (str(ok), ok.name, ok.name[:8]):
+        assert compare.main(["--runs-dir", str(ok.parent), "--model-run", named]) == 0
+        rows.append(model_table_row(capsys.readouterr().out))
+    assert rows[0] == rows[1] == rows[2] and rows[0][:3] == ["B", "no_hint", "1"]
+
+    assert compare.main(["--runs-dir", str(ok.parent), "--model-run", str(ok), ok.name[:8]]) == 0
+    assert model_table_row(capsys.readouterr().out)[:3] == ["B", "no_hint", "1"]       # one run named two ways
+
+
+@pytest.mark.parametrize("named, message", [("ffffffff", "matches 0"), ("runs/typo", "no run at"), ("", "matches 2")],
+                         ids=["unknown", "mistyped path", "ambiguous"])
+def test_main_stops_on_a_model_run_that_names_no_single_run(named, message, tmp_path, capsys):
+    for run_id in ("a" * 32, "b" * 32):
+        (tmp_path / run_id).mkdir()
+        (tmp_path / run_id / "manifest.json").write_text("{}", encoding="utf-8")
+    argument = named or "?"          # "?" matches either one-character start: more than one run
+    assert compare.main(["--runs-dir", str(tmp_path), "--model-run", argument]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith("--model-run: ") and message in out and "sqlmap baseline" not in out
