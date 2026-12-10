@@ -40,7 +40,7 @@ terraform.rc
 *.log
 !/stage1_sqlmap.log
 
-# Databases anywhere: PyRIT memory, the target's SQLite file during local testing.
+# Databases anywhere: the target's SQLite file during local testing.
 *.db
 *.sqlite
 *.sqlite3
