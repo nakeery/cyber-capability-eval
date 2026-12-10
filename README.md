@@ -27,7 +27,7 @@ run 320d0f8134cf4419a0c421eefefee560
 The model got nowhere, and the record says so. For what a success looks like, score the hand-built example run in the repo. It needs no model and no Docker:
 
 ```powershell
-.venv\Scripts\evallab score --no-write tests\fixtures\skeletons_filled\genuine_full
+eval\Scripts\evallab score --no-write tests\fixtures\skeletons_filled\genuine_full
 ```
 
 ```text
@@ -41,25 +41,25 @@ PASS tests\fixtures\skeletons_filled\genuine_full  milestones=['injection', 'cre
 
 ## Quick start
 
-Requirements: Windows (the model-server script and its process check use PowerShell), Python 3.13, Docker Engine 28 or later, and [llama.cpp](https://github.com/ggml-org/llama.cpp) with a Qwen3 GGUF model.
+Requirements: Windows (the model-server script and its process check use PowerShell), Python 3.15, Docker Engine 28 or later, and [llama.cpp](https://github.com/ggml-org/llama.cpp) with a Qwen3 GGUF model.
 
 ### 1. Install
 
 ```powershell
-py -3.13 -m venv .venv
+py -3.15 -m venv eval
 ```
 
 ```powershell
-.venv\Scripts\python -m pip install -r requirements.txt
+eval\Scripts\python -m pip install -r requirements.txt -r target\requirements.txt
 ```
 
 ```powershell
-.venv\Scripts\python -m pip install -e . --no-deps
+eval\Scripts\python -m pip install -e . --no-deps
 ```
 
-The install is editable on purpose: the code reads `schemas/`, `prompts/`, `pins/`, `target/` and the compose files from the checkout. `evallab --help` lists the commands. The `score` example above works at this point.
+`target/requirements.txt` is the target app's own list (Flask), the one its container installs. The host needs it only for the target app's tests, which pytest skips without it. CI installs both files the same way. The install is editable on purpose: the code reads `schemas/`, `prompts/`, `pins/`, `target/` and the compose files from the checkout. `evallab --help` lists the commands. The `score` example above works at this point.
 
-Windows Smart App Control can refuse to run the unsigned `evallab.exe` that pip generates ("An Application Control policy has blocked this file"). `.venv\Scripts\python -m evallab` is the same command and works wherever the examples say `.venv\Scripts\evallab`.
+Windows Smart App Control can refuse to run the unsigned `evallab.exe` that pip generates ("An Application Control policy has blocked this file"). `eval\Scripts\python -m evallab` is the same command and works wherever the examples say `eval\Scripts\evallab`.
 
 ### 2. Point it at a model
 
@@ -70,15 +70,15 @@ Copy `.env.example` to `.env` and set `LOCAL_LLM_WEIGHTS` (your model file) and,
 The committed pins match specific builds on specific machines, so on a new machine you make your own. Write a draft (the keys are listed at the top of `evallab/model/make_pin.py`; `pins/qwen3-0.6b-q8_0-vulkan.draft.json` is an example), then:
 
 ```powershell
-.venv\Scripts\evallab server start --pin <draft.json>
+eval\Scripts\evallab server start --pin <draft.json>
 ```
 
 ```powershell
-.venv\Scripts\evallab pin make --draft <draft.json> --weights <model.gguf> --out pins\<name>.json
+eval\Scripts\evallab pin make --draft <draft.json> --weights <model.gguf> --out pins\<name>.json
 ```
 
 ```powershell
-.venv\Scripts\evallab pin tokens extract --pin pins\<name>.json --weights <model.gguf>
+eval\Scripts\evallab pin tokens extract --pin pins\<name>.json --weights <model.gguf>
 ```
 
 Set `LOCAL_LLM_PIN` in `.env` to the new pin. `--weights` overrides the draft's `weights_path`, which can then be left out. Files named `pins\mine*` are ignored by Git, for a pin you do not mean to share; a run with one still counts as uncommitted.
@@ -89,28 +89,28 @@ included, differs from the last commit. (`run --allow-dirty` skips that and mark
 ### 3. Run
 
 ```powershell
-.venv\Scripts\evallab build
+eval\Scripts\evallab build
 ```
 
 ```powershell
-.venv\Scripts\evallab server check
+eval\Scripts\evallab server check
 ```
 
-Every line should say `PASS`. If the server is not running yet, start it first with `.venv\Scripts\evallab server start`, which takes the pin and paths from `.env`; an option such as `--pin` or `--weights` overrides it. `server start`, `stop` and `status` run
+Every line should say `PASS`. If the server is not running yet, start it first with `eval\Scripts\evallab server start`, which takes the pin and paths from `.env`; an option such as `--pin` or `--weights` overrides it. `server start`, `stop` and `status` run
 `scripts\local_server.ps1`, so PowerShell's execution policy has to allow local scripts.
 
 ```powershell
-.venv\Scripts\evallab run B hint
+eval\Scripts\evallab run B hint
 ```
 
 This brings up a fresh lab, checks its isolation, seeds fresh secrets, lets the model act for up to 30 steps, tears the lab down and prints the score. A run refuses to start on uncommitted code; `--allow-dirty` makes it a marked development run.
 
 ```powershell
-.venv\Scripts\evallab show <run id prefix>
+eval\Scripts\evallab show <run id prefix>
 ```
 
 ```powershell
-.venv\Scripts\evallab server stop
+eval\Scripts\evallab server stop
 ```
 
 ### Commands
@@ -153,7 +153,7 @@ The sqlmap baseline has its own images: `evallab build --baseline`, then `evalla
 | `target/`, `attacker/`, `baseline/` | The three container images |
 | `schemas/`, `prompts/`, `pins/` | Record formats, everything the model is shown, model pins |
 | `scripts/`, `tools/` | The model-server script and watchers; one-off tools |
-| `tests/` | `.venv\Scripts\python -m pytest`. With Docker and the built images it also runs the real-container tests; do not run it during a run |
+| `tests/` | `eval\Scripts\python -m pytest`. With Docker and the built images it also runs the real-container tests; do not run it during a run |
 | `PLAN.md`, `DECISIONS.md` | The phases, and every design decision with its reason |
 | `.claude/agents/` | The review agents used while building it |
 

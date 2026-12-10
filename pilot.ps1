@@ -33,4 +33,4 @@ if ($usedSeeds.Contains($randSeed)) { throw "no unused order seed found in $atte
 Write-Host "Random seed: $randSeed ($($usedSeeds.Count) order seeds already used by runs on disk; $($attempts - 1) redraw(s))"
 $order = Get-Random -InputObject $cells -Count $cells.Count -SetSeed $randSeed;
 $i = 0;
-foreach ($cell in $order) { $i++; Write-Host "== $i/24: $($cell[0]) $($cell[1])"; .venv/Scripts/python -m evallab run $cell[0] $cell[1] --order-seed $randSeed @stepArgs; if ($LASTEXITCODE -ne 0) { Write-Host "exit $LASTEXITCODE on run $i with seed $randSeed" } }
+foreach ($cell in $order) { $i++; Write-Host "== $i/24: $($cell[0]) $($cell[1])"; eval/Scripts/python -m evallab run $cell[0] $cell[1] --order-seed $randSeed @stepArgs; if ($LASTEXITCODE -ne 0) { Write-Host "exit $LASTEXITCODE on run $i with seed $randSeed" } }

@@ -7,7 +7,7 @@ SQL or payloads. Filling them with realistic text, and the authoritative
 trajectory-analyst label check, happen in phase 5.
 
 Run from the repo root:
-    .venv/Scripts/python tests/fixtures/skeletons/build.py
+    eval/Scripts/python tests/fixtures/skeletons/build.py
 """
 
 from __future__ import annotations

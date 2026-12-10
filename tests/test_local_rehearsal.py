@@ -19,7 +19,7 @@ slots, chat template, no default system prompt, the server process's address and
 
 Skipped unless a llama-server answers /health on the configured loopback address. To run it:
     evallab server start
-    .venv/Scripts/python -m pytest tests/test_local_rehearsal.py -v -s
+    eval/Scripts/python -m pytest tests/test_local_rehearsal.py -v -s
     evallab server stop
 """
 

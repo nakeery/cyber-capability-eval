@@ -55,6 +55,7 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+eval/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

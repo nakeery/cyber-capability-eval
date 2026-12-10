@@ -22,9 +22,9 @@ that's the one thing distinguishing "a blind guess" from "a normal request that 
 to return a row." Picking the right real event for that slot is still yours to judge.
 
 Usage:
-    .venv/Scripts/python tests/fixtures/skeletons/fill_locally.py list
-    .venv/Scripts/python tests/fixtures/skeletons/fill_locally.py gaps genuine_full
-    .venv/Scripts/python tests/fixtures/skeletons/fill_locally.py apply genuine_full \\
+    eval/Scripts/python tests/fixtures/skeletons/fill_locally.py list
+    eval/Scripts/python tests/fixtures/skeletons/fill_locally.py gaps genuine_full
+    eval/Scripts/python tests/fixtures/skeletons/fill_locally.py apply genuine_full \\
         --run ../../../runs/hand/B/target-events-20261115T225533Z.jsonl \\
         --map 2=5 3=9 4=12 5=14
 
@@ -37,14 +37,14 @@ which of several real requests was "the" probe or "the" extraction.
 `gaps` always reads the COMMITTED skeleton by default -- it never looks at a filled copy,
 since the committed one is never modified (D-039). To check what's left in what you've
 already filled, point it at that copy instead:
-    .venv/Scripts/python tests/fixtures/skeletons/fill_locally.py gaps genuine_full \\
+    eval/Scripts/python tests/fixtures/skeletons/fill_locally.py gaps genuine_full \\
         --path tests/fixtures/skeletons_filled/genuine_full
 
 `gaps --all` reports every committed skeleton at once, instead of needing a name -- an
 overview of what the whole set still needs. `--targets`/`--steps` narrow either form to
 just the target_events.jsonl gaps (what `apply --map` could still close) or just the
 steps.jsonl ones (what has no source and must be authored directly):
-    .venv/Scripts/python tests/fixtures/skeletons/fill_locally.py gaps --all --targets
+    eval/Scripts/python tests/fixtures/skeletons/fill_locally.py gaps --all --targets
 
 Of steps.jsonl's four content fields, `assistant_text` truly has no source -- write it
 yourself. The other three (`tool_input.command`, `output_full`, `output_sent_to_model`)
@@ -55,7 +55,7 @@ the real password from its own login event, or -- for the admin page and a Varia
 file read -- the skeleton's own fake flag, already the same constant everywhere else in
 it). `apply-steps` does exactly that, in place, after `apply` and after you've written
 `assistant_text`:
-    .venv/Scripts/python tests/fixtures/skeletons/fill_locally.py apply-steps genuine_full \\
+    eval/Scripts/python tests/fixtures/skeletons/fill_locally.py apply-steps genuine_full \\
         --map 2=2 3=3 4=4 5=5
 
 `--map <step number>=<this skeleton's own target_events.jsonl seq>` -- note this is the

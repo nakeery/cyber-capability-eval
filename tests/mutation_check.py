@@ -9,7 +9,7 @@ fixed with a test, or pinned as defense in depth.
 Not collected by pytest (the name does not start with test_) and not run in CI.
 
 Usage, from the repository root:
-    .venv/Scripts/python tests/mutation_check.py
+    eval/Scripts/python tests/mutation_check.py
 
 It edits evallab/scoring/scorer.py in place and restores it in a `finally`. As a second safeguard
 it copies the original to the OS temp directory first and prints where, in case the process

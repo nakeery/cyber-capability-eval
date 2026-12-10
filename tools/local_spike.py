@@ -3,7 +3,7 @@
 Run it against a `llama-server` started by the operator script (D-067, D-069):
 
     evallab server start
-    .venv/Scripts/python -m tools.local_spike
+    eval/Scripts/python -m tools.local_spike
     evallab server stop
 
 It uses the COMMITTED pin (pins/local_pin.json) and checks it against the live server for real: the server's own process

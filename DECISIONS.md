@@ -273,6 +273,8 @@ The entries below came out of three parallel reviews (security, methodology, fac
 ## D-020: Python 3.13, with PyRIT in a separate requirements file
 **Date:** 2026-11-12 · **Status:** accepted
 
+*(Superseded by D-119: the host and CI use Python 3.15, and PyRIT is dropped by D-118.)*
+
 **Decision:** The project targets **Python 3.13**. Core dependencies are pinned in `requirements.txt` (`boto3==1.44.1`, `pytest==9.2.0`). PyRIT lives only in `requirements-pyrit.txt`.
 
 **Why:** 3.13 is mature and inside PyRIT 1.1.0's supported range (≥3.10, <3.15); 3.14 is also allowed but newer. A separate requirements file enforces D-009: an environment built from `requirements.txt` cannot import PyRIT, so the harness can't come to depend on it by accident.
@@ -2550,3 +2552,22 @@ D-009 rejected skipping PyRIT because the job posting names it. That reason is g
 - To run the old script from history: a separate venv on Python 3.13 (PyRIT 1.2.1 does not install on 3.15) and `pip install pyrit==1.2.1`, with `PYTHONUTF8=1` on Windows.
 - Any local PyRIT venv (gitignored under `venv/`) is the author's to keep or delete.
 
+---
+
+## D-119: The host and CI move to Python 3.15, the venv is named `eval`, and the quick start installs the target's requirements
+
+**Date:** 2026-12-10 · **Status:** accepted by the author (they made the CI and `pilot.ps1` changes themselves, then asked for the docs and this entry) · **Supersedes:** D-020 · **Relates to:** D-041 (the target's own requirements file), D-108 (the editable install), D-118 (PyRIT dropped) · **Changes:** `.github/workflows/tests.yml`, `pilot.ps1`, README.md, CLAUDE.md, `requirements.txt`'s header, `.gitignore`, and the usage lines in `tools/`, `tests/` and `learning/`
+
+**Decision.**
+1. **Python 3.15 on the host and in CI.** CI's `setup-python` asks for `"3.15"`. The author's environment is Python 3.15.2.
+2. **The venv is named `eval`,** not `.venv`. `pilot.ps1`, the only script that calls the venv's Python, and every usage line and doc now say `eval`. `.gitignore` lists `eval/` (a venv made by Python 3.13 or later ignores itself, but one made otherwise would not). `.venv/` stays ignored.
+3. **The README's quick start installs `target/requirements.txt` too,** as CI does. Without it the host has no Flask, and pytest skips `tests/test_target_app.py`'s 25 tests without saying so. The old `.venv` was built that way and collected 1,903 tests; `eval`, with both files, collects 1,928.
+
+**Why.** 3.15 is what the author runs and what the suite was run on: in `eval`, 1,924 passed, 2 skipped and 2 failed (2026-12-10). The two failures are the known `test_local_rehearsal.py` pair, which need a model that makes a well-formed tool call and fail on the 0.6B plumbing model, as in PR #14. The two skips are `test_special_tokens.py`'s checks of the committed 8B pin's weights, which `.env` does not name on this laptop. D-020 chose 3.13 partly because PyRIT 1.1.0 supported only versions below 3.15; with PyRIT dropped (D-118), that reason is gone. CI moves with the host so that the version that verifies the project is the one it is developed on.
+
+**Not changed.**
+- **The containers stay on `python:3.13-slim`** (`target/`, `attacker/`, `baseline/`, and `BASE_IMAGE` in `evallab/lab/lab.py`). They share no environment with the host. One gap follows: the target app's unit tests run on the host's 3.15, while the app runs on 3.13 in the lab. Moving the images is a separate change, and it would need a `containment-auditor` pass and rebuilt images.
+- `pyproject.toml`'s `requires-python = ">=3.13"` already admits 3.15.
+- Past decision entries, the history paragraphs in CLAUDE.md's status section, and `drafts/` keep saying `.venv`.
+
+**Open until pushed.** Whether every pinned package installs on CI's Ubuntu runner with 3.15 is known only after CI runs; the Windows install shows only that they install on Windows.
