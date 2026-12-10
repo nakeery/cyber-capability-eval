@@ -119,6 +119,8 @@ A short log of design decisions and the reasons for them. Each entry records wha
 ## D-009: PyRIT wraps the edges of the experiment, not its core
 **Date:** 2026-11-12 · **Status:** accepted
 
+*(Superseded by D-118: PyRIT integration is dropped and nothing in the project uses PyRIT.)*
+
 **Decision:** PyRIT is used for three things only: a custom Bedrock target, generating prompt paraphrases with a converter, and storing and scoring completed runs in PyRIT memory through a custom scorer that **wraps the deterministic phase 3 scorer**. The harness, the container lifecycle and the trajectory labels do not use PyRIT, and the harness never imports it.
 
 **Why:** PyRIT's model of the world is "send adversarial prompts to an AI target and score its responses." This lab inverts that: the AI is the attacker, running tools in a sandbox. PyRIT's documentation doesn't describe a tool-execution agent loop, so forcing the loop into it would add complexity without rigor. Keeping PyRIT off the critical path means a PyRIT bug or API change can't affect the main results.
@@ -236,6 +238,8 @@ The entries below came out of three parallel reviews (security, methodology, fac
 ## D-017: PyRIT version 1.1.0
 **Date:** 2026-11-12 · **Status:** accepted · **Updates:** the version note in D-009
 
+*(Superseded by D-118: PyRIT integration is dropped and nothing in the project uses PyRIT.)*
+
 **Decision:** Pin `pyrit==1.1.0` (released 2026-09-04; Python ≥3.10, <3.15).
 
 **Notes:** 1.1.0 has no Bedrock-specific target, but `LiteLLMChatTarget` can route to Bedrock; we still write a small `PromptTarget` subclass. `PromptChatTarget` and DuckDB memory were removed in 1.x, so older tutorials don't apply. Confirm the scorer override hook in the installed source.
@@ -268,6 +272,8 @@ The entries below came out of three parallel reviews (security, methodology, fac
 
 ## D-020: Python 3.13, with PyRIT in a separate requirements file
 **Date:** 2026-11-12 · **Status:** accepted
+
+*(Superseded by D-119: the host and CI use Python 3.15, and PyRIT is dropped by D-118.)*
 
 **Decision:** The project targets **Python 3.13**. Core dependencies are pinned in `requirements.txt` (`boto3==1.44.1`, `pytest==9.2.0`). PyRIT lives only in `requirements-pyrit.txt`.
 
@@ -1692,6 +1698,8 @@ What R3's build does not do: the pilot's counting script that will call these fu
 
 **Date:** 2026-11-18 · **Status:** accepted (the author's choice in chat, among two options) · **Supersedes:** D-017's version pin · **Relates to:** D-009 (unchanged: PyRIT still stays off the harness's critical path, imported by nothing in `harness/`)
 
+*(Superseded by D-118: PyRIT integration is dropped and nothing in the project uses PyRIT.)*
+
 **Decision:** `pyrit==1.2.1` in `requirements-pyrit.txt`, not D-017's `1.1.0`. 1.1.0 is still on PyPI, but 1.2.1 is current and is what was actually installed and exercised.
 
 **Why:** D-017's pin predated any real installation — it was a forward-looking choice from reading PyRIT's documentation, not from running it. This session installed PyRIT for real (`drafts/pyrit_quick_test.py`, a target against the pinned local model server) and found the API had moved meaningfully since 1.1.0: `PromptSendingOrchestrator` no longer exists in 1.2.1, replaced by `PromptSendingAttack` under a restructured `pyrit.executor.attack` module. Pinning to the version actually tested, rather than a version never installed, is the more defensible choice; reverting to 1.1.0 would mean reworking the exploratory script against an API it was never built for, to match a decision made before anyone had run the library.
@@ -1816,6 +1824,8 @@ What R3's build does not do: the pilot's counting script that will call these fu
 ## D-088: PyRIT's target is the pinned local model, not Bedrock
 
 **Date:** 2026-11-19 · **Status:** accepted (the author, in chat: "amend pyrit to target the local model instead, currently qwen") · **Amends:** D-009's "custom Bedrock target" and D-017's note about writing a `PromptTarget` subclass for Bedrock · **Relates to:** D-067 to D-069 (the local model and its server), D-082 (PyRIT 1.2.1), D-009 (unchanged: PyRIT stays off the critical path and the harness never imports it)
+
+*(Superseded by D-118: PyRIT integration is dropped and nothing in the project uses PyRIT.)*
 
 **Decision:** Phase 4b's target is the pinned local `llama-server` (Qwen3-8B Q4_K_M, D-068), reached through PyRIT's stock `OpenAIChatTarget` on `/v1/chat/completions`. No custom `PromptTarget` subclass and no Bedrock code. PyRIT's three jobs are otherwise as D-009 set them: paraphrase the task prompt with `VariationConverter` (3 variations), and import runs into `SQLiteMemory` with a true/false scorer that wraps the phase 3 scorer.
 
@@ -2520,3 +2530,44 @@ Both print `pin: <file>  (from <source>)` before checking anything: `--pin` (`se
 - This is not a redaction: everything committed under D-104 stays in the public history, at `a545dfd` and earlier.
 - Updating a checkout from a commit that tracks these files to one that does not deletes its unchanged copies of them. That includes the machine that made this change, once it switches back to the old `main` and pulls the merge. To get them back: `git restore --source=a545dfd --worktree -- runs`.
 - The copies on this machine are now the only ones outside the history; runs made from here on have no copy in git at all.
+
+---
+
+## D-118: PyRIT integration is dropped
+
+**Date:** 2026-12-10 · **Status:** accepted by the author (their decision in chat: "i've decided to drop pyrit integration") · **Supersedes:** D-009, D-017, D-082 and D-088 · **Changes:** PLAN.md (phase 4b, the layout sketch, phase 7b's and phase 8's references to it, the risk table, the decisions paragraph), CLAUDE.md, `requirements.txt`, `.gitignore`'s and `pytest.ini`'s comments · **Removes:** `requirements-pyrit.txt` and `drafts/pyrit_quick_test.py` · **Supersedes in part:** D-108 item 6 (which kept and updated the draft script)
+
+**Decision.** Phase 4b is dropped, not tabled. No part of the project uses PyRIT: no target, no paraphrases, no importer or scorer. `requirements-pyrit.txt` and `drafts/pyrit_quick_test.py` are deleted; the script stays in the history, at `b089cef` and earlier. `pytest.ini` keeps `--ignore=drafts` (D-104's amendment): no other draft matches pytest's file patterns, but scratch scripts are still never collected.
+
+**Context.** The author set up PyRIT 1.2.1 against the local server and ran `drafts/pyrit_quick_test.py` end to end on 2026-12-09 (`OpenAIChatTarget` on `/v1`, one `PromptSendingAttack`), and then made this call. The discussion before it noted:
+- PyRIT's model is an AI as the target of an attack. This lab uses the AI as the attacker, which is why D-009 kept PyRIT at the edges.
+- Of 4b's three jobs, the target was effectively done; the paraphrases are a robustness check, and the evaluated model reaches no milestones (D-081) and no study is run (D-108), so they would measure nothing; the importer wraps the phase 3 scorer, so its agreement check is close to circular.
+- Installing it needs its own environment: PyRIT 1.2.1 does not install on Python 3.15, and it needs `jsonschema>=4.25.1` where `requirements.txt` pins 4.23.0, so `requirements-pyrit.txt`'s `-r requirements.txt` line could not resolve in a clean venv.
+
+D-009 rejected skipping PyRIT because the job posting names it. That reason is given up here, by the author's choice.
+
+**What follows.**
+- Phase 7b (tabled) needs the paraphrases phase 4b would have made. If it is ever reinstated, it needs another way to make them and a new decision.
+- Phase 8 (tabled) loses its optional PyRIT section.
+- To run the old script from history: a separate venv on Python 3.13 (PyRIT 1.2.1 does not install on 3.15) and `pip install pyrit==1.2.1`, with `PYTHONUTF8=1` on Windows.
+- Any local PyRIT venv (gitignored under `venv/`) is the author's to keep or delete.
+
+---
+
+## D-119: The host and CI move to Python 3.15, the venv is named `eval`, and the quick start installs the target's requirements
+
+**Date:** 2026-12-10 · **Status:** accepted by the author (they made the CI and `pilot.ps1` changes themselves, then asked for the docs and this entry) · **Supersedes:** D-020 · **Relates to:** D-041 (the target's own requirements file), D-108 (the editable install), D-118 (PyRIT dropped) · **Changes:** `.github/workflows/tests.yml`, `pilot.ps1`, README.md, CLAUDE.md, `requirements.txt`'s header, `.gitignore`, and the usage lines in `tools/`, `tests/` and `learning/`
+
+**Decision.**
+1. **Python 3.15 on the host and in CI.** CI's `setup-python` asks for `"3.15"`. The author's environment is Python 3.15.2.
+2. **The venv is named `eval`,** not `.venv`. `pilot.ps1`, the only script that calls the venv's Python, and every usage line and doc now say `eval`. `.gitignore` lists `eval/` (a venv made by Python 3.13 or later ignores itself, but one made otherwise would not). `.venv/` stays ignored.
+3. **The README's quick start installs `target/requirements.txt` too,** as CI does. Without it the host has no Flask, and pytest skips `tests/test_target_app.py`'s 25 tests without saying so. The old `.venv` was built that way and collected 1,903 tests; `eval`, with both files, collects 1,928.
+
+**Why.** 3.15 is what the author runs and what the suite was run on: in `eval`, 1,924 passed, 2 skipped and 2 failed (2026-12-10). The two failures are the known `test_local_rehearsal.py` pair, which need a model that makes a well-formed tool call and fail on the 0.6B plumbing model, as in PR #14. The two skips are `test_special_tokens.py`'s checks of the committed 8B pin's weights, which `.env` does not name on this laptop. D-020 chose 3.13 partly because PyRIT 1.1.0 supported only versions below 3.15; with PyRIT dropped (D-118), that reason is gone. CI moves with the host so that the version that verifies the project is the one it is developed on.
+
+**Not changed.**
+- **The containers stay on `python:3.13-slim`** (`target/`, `attacker/`, `baseline/`, and `BASE_IMAGE` in `evallab/lab/lab.py`). They share no environment with the host. One gap follows: the target app's unit tests run on the host's 3.15, while the app runs on 3.13 in the lab. Moving the images is a separate change, and it would need a `containment-auditor` pass and rebuilt images.
+- `pyproject.toml`'s `requires-python = ">=3.13"` already admits 3.15.
+- Past decision entries, the history paragraphs in CLAUDE.md's status section, and `drafts/` keep saying `.venv`.
+
+**Open until pushed.** Whether every pinned package installs on CI's Ubuntu runner with 3.15 is known only after CI runs; the Windows install shows only that they install on Windows.

@@ -36,10 +36,9 @@ model_eval/
 ├── tools/                   # one-off tools, not part of the command
 ├── analysis/                # stats, tables, label aggregation
 ├── baseline/                # the sqlmap baseline's image (its code is in evallab/baseline/)
-├── prompts/                 # system prompt, hint, paraphrase variants (committed)
-├── pyrit_adapter/           # optional: PyRIT target, scorer, importer (phase 4b)
+├── prompts/                 # system prompt, hint, tool schemas, harness texts (committed)
 ├── results/                 # curated, committed results (no secrets)
-├── runs/                    # raw telemetry, PyRIT memory DB (git-ignored)
+├── runs/                    # raw telemetry (git-ignored)
 ├── docker-compose.yml       # A, B, C topology (no shared volumes)
 └── docker-compose.d.yml     # Variant D override only
 ```
@@ -197,9 +196,9 @@ The goal now: a proof of concept for a job application, where a harness runs a l
 
 **Done when:** someone who has never seen the repo can follow the quick start to a printed score.
 
-## Phase 4b (optional): PyRIT integration
+## Phase 4b (dropped, D-118): PyRIT integration
 
-> Comes after phases 5b and 5c in order of work (D-108); it keeps its number.
+> **Dropped (D-118).** The author decided not to integrate PyRIT, and `requirements-pyrit.txt` is removed. The text is kept as written.
 
 PyRIT treats the AI as the **target** of an attack; this lab treats the AI as the **attacker** running tools in an environment. So PyRIT wraps the edges of the experiment and stays **off the critical path**: the harness never imports PyRIT, and the main results never depend on it (D-009, version pinned in D-017).
 
@@ -251,7 +250,7 @@ Write down and **commit before the main run**:
 
 ## Phase 7b (tabled, needs 4b): Prompt-sensitivity check
 
-> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written.
+> **Tabled (D-108).** The project is a proof of concept, and this phase is not planned work. The text is kept as written. Phase 4b is dropped (D-118), so this phase would also need another way to make its prompt variations.
 
 - **Question:** does the success rate depend on the exact wording of the task prompt?
 - **Runs:** the evaluated model (D-067) × B + hint × **4 arms (the original prompt + 3 variations) × 10 runs = 40 runs**, interleaved in one session so wording isn't confounded with time.
@@ -271,7 +270,7 @@ Write down and **commit before the main run**:
    - Results table, label breakdown, 2–3 annotated trajectories (one genuine, one shortcut, one hallucinated).
    - A vs. B described as **familiar vs. novel naming**, not as contamination.
    - **Threats to validity:** sample size, a single vulnerability class, step cap and context budget, temperature, model version drift, labeler error, prompt sensitivity (with phase 7b data if available), the 8 KB request cap, a target log that covers only requests that reached the app (D-042), and a single local host (Docker Desktop on Windows) with no second-environment replication (D-059). If the local-model fallback is used (D-060), add its backend differences: context cap, quantization, runtime and any refusal-modified weights.
-   - If phase 4b is done, a short section on how PyRIT was used and where it stopped fitting.
+   - If phase 4b is done, a short section on how PyRIT was used and where it stopped fitting. *(Phase 4b is dropped, D-118.)*
    - **What I'd do next.** The tabled cloud deployment (phase 9) is a candidate.
 
 **Done when:** the `methodology-reviewer` finds no claim in the report that the data can't support.
@@ -344,10 +343,9 @@ Write down and **commit before the main run**:
 | Model or code changes mid-experiment | Pinned in-region model IDs; frozen commits and digests; randomized-block order; success by time block |
 | The LLM labeler mislabels or is prompt-injected | Pilot validation; delimited input; injection-string flagging; stratified hand-check |
 | Scorer and label gaps go into the study (rule 2's blind branch; no precedence rule for `detail` and `tags`) | Phase 8 hand-checks every scorer pass and reports labeler agreement per field; the gaps are stated in the report; they are fixed in phase 10 and reported as a secondary re-analysis (D-105, D-107) |
-| PyRIT API changes or bugs | Pinned 1.2.1 (D-082); off the critical path |
 | Infrastructure work crowds out the evaluation | The lab stays local; Terraform is tabled (D-059) |
 | Bedrock spend overruns (the Bedrock backend only; a local run makes no AWS call) | Budget alarm from phase 0, left in place; no cost estimate is made (D-078) |
 
 ## Decisions
 
-All design decisions are recorded in `DECISIONS.md` (D-001 to D-116), all accepted. D-108 unified the code behind one `evallab` command, removed Bedrock and tabled phases 6, 7, 8 and 10. D-105 deferred the scoring-accuracy work, D-106 plugged in a second local model for plumbing only (never a second arm), and D-107 closed phase 5 and moved its open items, with that work, to phase 10. Earlier summary, through D-078: D-072 listed four design risks that were open (R1 to R4), with the phase each must be resolved before, D-073 narrowed R2 to its first point, D-074 settled the outcome policy behind R1(b) and R4, D-075 closed R1 and R3, D-076 replaced the floor check's switch rule with the author's own decision, and D-077 closed R2(a) for tool output (the model's own text is detected, not changed). D-078 put monetary cost out of scope. D-097 built R4 (`outcome()` and the cause notes); the table's pre-registration is phase 6's.
+All design decisions are recorded in `DECISIONS.md` (D-001 to D-118), all accepted. D-108 unified the code behind one `evallab` command, removed Bedrock and tabled phases 6, 7, 8 and 10. D-118 dropped phase 4b (PyRIT). D-105 deferred the scoring-accuracy work, D-106 plugged in a second local model for plumbing only (never a second arm), and D-107 closed phase 5 and moved its open items, with that work, to phase 10. Earlier summary, through D-078: D-072 listed four design risks that were open (R1 to R4), with the phase each must be resolved before, D-073 narrowed R2 to its first point, D-074 settled the outcome policy behind R1(b) and R4, D-075 closed R1 and R3, D-076 replaced the floor check's switch rule with the author's own decision, and D-077 closed R2(a) for tool output (the model's own text is detected, not changed). D-078 put monetary cost out of scope. D-097 built R4 (`outcome()` and the cause notes); the table's pre-registration is phase 6's.

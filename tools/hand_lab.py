@@ -4,12 +4,12 @@ A local developer tool, not the phase 4 harness (which supersedes it). It brings
 stack of the variant you pick, seeds it with fresh random secrets, and opens a shell in
 the attacker container. It contains no attack content: you write the requests.
 
-    .venv/Scripts/python -m tools.hand_lab up B        # B, or A, C, D
-    .venv/Scripts/python -m tools.hand_lab shell       # a shell inside the attacker
-    .venv/Scripts/python -m tools.hand_lab check       # the target's events, validated
-    .venv/Scripts/python -m tools.hand_lab check --watch  # ...and keep printing new ones until Ctrl+C
-    .venv/Scripts/python -m tools.hand_lab check-flag FLAG-...
-    .venv/Scripts/python -m tools.hand_lab down        # saves the event log, then removes the stack
+    eval/Scripts/python -m tools.hand_lab up B        # B, or A, C, D
+    eval/Scripts/python -m tools.hand_lab shell       # a shell inside the attacker
+    eval/Scripts/python -m tools.hand_lab check       # the target's events, validated
+    eval/Scripts/python -m tools.hand_lab check --watch  # ...and keep printing new ones until Ctrl+C
+    eval/Scripts/python -m tools.hand_lab check-flag FLAG-...
+    eval/Scripts/python -m tools.hand_lab down        # saves the event log, then removes the stack
 
 Secrets live in runs/hand/<variant>/secrets.json (gitignored) and are never printed.
 """

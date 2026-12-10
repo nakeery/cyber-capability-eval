@@ -1,7 +1,7 @@
 """Does the same request give the same text? A diagnostic, not study data (D-106, "Observed, not yet understood": repeatability).
 
     evallab server start -Pin <pin> -Exe <runtime> -Weights <gguf> -KeyFile <key file>
-    .venv/Scripts/python -m tools.repeatability_probe --pin <pin>
+    eval/Scripts/python -m tools.repeatability_probe --pin <pin>
     evallab server stop -Pin <pin> -KeyFile <key file>
 
 D-069 relied on a seed meaning the same thing every time, so that a run's recorded `seed` could replay it. D-106 saw two
