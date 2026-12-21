@@ -9,6 +9,7 @@ import copy
 import hashlib
 import itertools
 import json
+import re
 import threading
 from collections import deque
 from dataclasses import asdict, replace
@@ -19,8 +20,9 @@ from evallab import telemetry
 from evallab.agent.loop import Limits, run_agent
 from evallab.model import local as local_model  # noqa: E402
 from harness_fakes import RUN_ID, SECRETS, FakeClock, FakeExecutor, outcome
-from evallab.model.local import (NEUTRAL_SAMPLER, ZERO_HASH, LocalClient, LocalPin, ServerCheckError, parse_completion,
-                         sha256_text, to_openai_messages, to_openai_tools, verify_weights)
+from evallab.model.local import (NEUTRAL_SAMPLER, TOOL_CALL_PARSERS, ZERO_HASH, LocalClient, LocalPin, ServerCheckError,
+                         parse_completion, parse_function_completion, readers, sha256_text, strip_end_of_turn,
+                         to_openai_messages, to_openai_tools, verify_weights)
 from evallab.model.base import REQUEST_REJECTED, SERVICE, ModelError
 from evallab.agent.prompt_set import load_prompts
 
@@ -54,6 +56,22 @@ def call_text(body):
 
 
 # --- the stub -----------------------------------------------------------------------------------
+
+# The stub's vocabulary: the special strings, and one ordinary token standing for any other character.
+STUB_VOCAB = ["<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>", "other"]
+QWEN3_TYPES = [3, 3, 4, 4, 1]       # the call tags are user-defined (4): shown in the text whatever the flags
+QWEN4_TYPES = [3, 3, 3, 3, 1]       # the call tags are control tokens (3): shown only with --special
+STUB_TOKEN = re.compile(r"<\|im_start\|>|<\|im_end\|>|</?tool_call>|.", re.DOTALL)
+
+
+def stub_table(types=QWEN3_TYPES):
+    return lambda path: {"tokenizer_model": "gpt2", "tokens": list(STUB_VOCAB), "types": list(types)}
+
+
+def function_call(name, arguments):
+    """A call written the XML way, as Qwen4's template writes it."""
+    parameters = "".join(f"<parameter={key}>\n{value}\n</parameter>\n" for key, value in arguments.items())
+    return f"<tool_call>\n<function={name}>\n{parameters}</function>\n</tool_call>"
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -100,6 +118,8 @@ class StubServer:
         self.render_without_prompt = False
         self.tools_marker = "<tools>"  # how the stub's template opens its tools block (a changed template or flag changes this)
         self.shift_on = False          # simulate a server started WITHOUT --no-context-shift
+        self.call_style = "json"       # how the stub's template writes a tool call: "json" or "xml" inside the tags
+        self.end_marker = "<|im_end|>"  # how its template closes a turn
         self.overflow_status = 400     # what the server answers to a prompt over its window
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.stub = self
@@ -118,6 +138,9 @@ class StubServer:
             return 200, self.props
         if (method, path) == ("POST", "/apply-template"):
             return 200, ({} if self.render_without_prompt else {"prompt": self.render(body)})
+        if (method, path) == ("POST", "/tokenize"):
+            pieces = STUB_TOKEN.findall(body["content"])
+            return 200, {"tokens": [{"id": STUB_VOCAB.index(p) if p in STUB_VOCAB else 4, "piece": p} for p in pieces]}
         if (method, path) == ("POST", "/completion"):
             if len(body.get("prompt", "")) > 40_000 and not self.shift_on:       # far over any window the tests use
                 return self.overflow_status, error_body(self.overflow_status, "exceed_context_size_error", "over the window",
@@ -132,9 +155,16 @@ class StubServer:
         if body.get("tools"):
             parts.append("<|im_start|>system\n" + self.tools_marker + json.dumps(body["tools"], sort_keys=True) + "</tools><|im_end|>\n")
         for message in body["messages"]:
-            parts.append(f"<|im_start|>{message['role']}\n{message.get('content') or ''}<|im_end|>\n")
+            calls = "".join("\n" + self.render_call(c["function"]) for c in message.get("tool_calls", []))
+            parts.append(f"<|im_start|>{message['role']}\n{message.get('content') or ''}{calls}{self.end_marker}\n")
         parts.append("<|im_start|>assistant\n")
         return "".join(parts)
+
+    def render_call(self, function):
+        arguments = json.loads(function["arguments"])
+        if self.call_style == "xml":
+            return function_call(function["name"], arguments)
+        return call_text({"name": function["name"], "arguments": arguments})
 
     def paths(self):
         return [r["path"] for r in self.requests]
@@ -151,6 +181,8 @@ def a_matching_server_process(monkeypatch):
     monkeypatch.setattr(local_model, "inspect_server_process", lambda port: {
         "pid": 4242, "path": "C:\\runtime\\llama-server.exe", "address": "127.0.0.1",
         "command_line": '"C:\\runtime\\llama-server.exe" -m C:\\models\\Qwen3-8B-Q4_K_M.gguf'})
+    # ...and about the token types in its weights file, which does not exist here either.
+    monkeypatch.setattr(local_model, "read_token_table", stub_table())
 
 
 @pytest.fixture
@@ -457,8 +489,9 @@ def test_a_template_reply_without_a_prompt_is_a_service_failure(stub, client):
 
 def test_prepare_returns_the_rendered_prefix_and_its_hashes(stub, client):
     facts = client.prepare(SYSTEM, TOOLS, OPENING)
-    # the last RENDERING request (the over-window self-test comes after it and has no prompt in its answer)
-    prefix = [r for r in stub.requests if r["path"] == "/apply-template"][-1]["response"]["prompt"]
+    # the rendering request that holds the study's opening message (the sample calls' renderings come after it)
+    [prefix] = [r["response"]["prompt"] for r in stub.requests
+                if r["path"] == "/apply-template" and r["body"]["messages"][-1]["content"] == OPENING]
     assert facts["rendered_prefix"] == prefix
     assert SYSTEM in prefix and OPENING in prefix and "run_command" in prefix
     assert facts["build_info"] == "b12478-8d1599fca"
@@ -1040,3 +1073,175 @@ def test_a_run_says_which_pin_before_it_checks_it(monkeypatch, tmp_path, capsys)
     with pytest.raises(HarnessError, match="no key file"):
         run.build_local_model(1)
     assert capsys.readouterr().out.startswith("pin: pins/local_pin.json  (from the default")
+
+
+# --- the XML way of writing a call (D-120) ----------------------------------------------------------
+
+def use(call_id, command):
+    return {"toolUse": {"toolUseId": call_id, "name": "run_command", "input": {"command": command}}}
+
+
+def test_an_xml_call_becomes_a_tool_use_block_with_text_around_it_kept():
+    raw = "Let me look.\n" + function_call("run_command", {"command": "ls -l"})
+    assert parse_function_completion(raw, "eos", id_counter()) == ([{"text": "Let me look."}, use("id1", "ls -l")], "tool_use")
+
+
+def test_two_xml_calls_give_two_tool_use_blocks():
+    raw = function_call("run_command", {"command": "a"}) + "\n" + function_call("run_command", {"command": "b"})
+    assert parse_function_completion(raw, "eos", id_counter()) == ([use("id1", "a"), use("id2", "b")], "tool_use")
+
+
+@pytest.mark.parametrize("value", ["cat <<x\nline\nx", "  padded  ", "ends in a newline\n", "\nstarts with one", "",
+                                   "echo '</function> <b> {\"a\": 1}' \\"],
+                         ids=["heredoc", "spaces", "trailing-newline", "leading-newline", "empty", "other-tags"])
+def test_an_xml_value_is_kept_exactly_as_written(value):
+    content, stop = parse_function_completion(function_call("run_command", {"command": value}), "eos", id_counter())
+    assert (content, stop) == ([use("id1", value)], "tool_use")
+
+
+def test_xml_parameters_are_all_read_and_a_call_may_have_none():
+    content, _ = parse_function_completion(function_call("run_command", {"command": "ls", "extra": "1"}), "eos", id_counter())
+    assert content[0]["toolUse"]["input"] == {"command": "ls", "extra": "1"}
+    content, _ = parse_function_completion(function_call("run_command", {}), "eos", id_counter())
+    assert content[0]["toolUse"]["input"] == {}
+
+
+GOOD = function_call("run_command", {"command": "ls"})
+BARE = "<function=run_command>\n<parameter=command>\nls\n</parameter>\n</function>"
+
+
+@pytest.mark.parametrize("raw", [
+    GOOD.removesuffix("\n</tool_call>"),                                   # cut off
+    GOOD.replace("\n</parameter>", ""),                                    # the parameter never closes
+    GOOD.replace("</function>\n", ""),                                     # the function never closes
+    GOOD.replace("<parameter=command>\n", "<parameter=command>"),          # no newline before the value
+    GOOD + "\n</tool_call>",                                               # stray tag after a good call
+    GOOD + "\n<tool_call>\n<function=run_command>",                         # good call, then a broken one
+    GOOD + "\n" + BARE,                                                    # good call, then one without the outer tags
+    BARE,                                                                  # what a server without --special returns
+    function_call("run_command", {"command": "echo '</parameter>' done"}),  # the closing tag inside the value
+    function_call("run_command", {"command": "a\n</parameter>\nb"}),
+    function_call("run_command", {"command": "a\n<parameter=flag>\nb"}),
+    GOOD.replace("</function>", "<parameter=command>\nrm\n</parameter>\n</function>"),   # the same key twice
+    GOOD.replace("</function>", "junk\n</function>"),
+    GOOD.replace("</function>", "</function>\n<function=submit_flag>\n</function>"),      # two functions in one call
+    TOOL_CALL_RUN,                                                         # the JSON way
+], ids=["cut-off", "open-parameter", "open-function", "no-newline", "stray-tag", "good-then-broken", "good-then-bare",
+        "bare", "closer-inline", "closer-own-line", "opener-in-value", "duplicate-key", "junk", "two-functions", "json-body"])
+def test_an_xml_call_that_is_not_the_whole_structure_is_malformed(raw):
+    assert parse_function_completion(raw, "eos", id_counter()) == ([{"text": raw}], "malformed_tool_use")
+
+
+def test_the_xml_parser_treats_plain_text_and_a_limit_like_the_json_one():
+    assert parse_function_completion("hello", "eos", id_counter()) == ([{"text": "hello"}], "end_turn")
+    assert parse_function_completion(GOOD, "limit", id_counter()) == ([{"text": GOOD}], "max_tokens")
+    assert parse_function_completion("x", "word", id_counter()) == ([{"text": "x"}], "malformed_model_output")
+
+
+# --- the end-of-turn marker a server with --special leaves in the text ------------------------------
+
+@pytest.mark.parametrize("raw,stop_type,expected", [
+    ("hi<|im_end|>", "eos", "hi"),
+    ("hi<|im_end|><|im_end|>", "eos", "hi<|im_end|>"),
+    ("<|im_end|> hi", "eos", "<|im_end|> hi"),
+    ("hi<|im_end|>", "limit", "hi<|im_end|>"),
+    ("hi", "eos", "hi"),
+])
+def test_only_one_trailing_marker_of_a_finished_reply_is_removed(raw, stop_type, expected):
+    assert strip_end_of_turn(raw, stop_type, "<|im_end|>") == expected
+
+
+@pytest.mark.parametrize("raw,content", [
+    (TOOL_CALL_RUN, [{"toolUse": {"toolUseId": "call_1", "name": "run_command", "input": {"command": "ls"}}}]),
+    ("All done.", [{"text": "All done."}]),
+    ("", []),
+], ids=["call", "text", "nothing"])
+def test_the_marker_never_reaches_the_content_and_stays_in_the_raw_completion(stub, client, raw, content):
+    client.prepare(SYSTEM, TOOLS, OPENING)
+    stub.completions.append((200, completion(raw + "<|im_end|>")))
+    reply = converse(client)
+    assert reply.content == content and reply.raw_completion == raw + "<|im_end|>"
+
+
+def test_without_prepare_no_marker_is_known_so_nothing_is_removed(stub, client):
+    stub.completions.append((200, completion("hi<|im_end|>")))
+    assert converse(client).content == [{"text": "hi<|im_end|>"}]
+
+
+# --- the sample call and the format gate ------------------------------------------------------------
+
+def test_the_samples_are_each_tools_call_as_the_template_writes_it(stub, client):
+    samples, marker = client.render_samples(TOOLS)
+    assert marker == "<|im_end|>"
+    assert [s.name for s in samples] == ["run_command", "submit_flag"]
+    for sample in samples:
+        [value] = sample.arguments.values()
+        assert "\n" in value and value != value.strip() and sample.text == call_text({"name": sample.name, "arguments": sample.arguments})
+    assert readers(samples) == ["qwen_xml_json"]
+    assert "/completion" not in stub.paths()                               # nothing is generated
+
+
+def test_the_xml_templates_samples_are_read_by_the_xml_parser_only(stub, client):
+    stub.call_style = "xml"
+    assert readers(client.render_samples(TOOLS)[0]) == ["qwen_xml_function"]
+
+
+def test_a_template_that_shows_no_end_marker_is_refused(stub, client):
+    stub.end_marker = " USER:"
+    with pytest.raises(ServerCheckError, match="end-of-turn marker was not found"):
+        client.render_samples(TOOLS)
+
+
+@pytest.mark.parametrize("fragment,change", [
+    ("could not be located", lambda s: setattr(s, "render_call", lambda function: "")),
+    ("does not hold that turn's text once", lambda s: setattr(s, "render", lambda body: "<|im_start|>assistant\n")),
+], ids=["no-call", "no-text"])
+def test_a_rendering_the_call_cannot_be_found_in_is_refused(stub, client, fragment, change):
+    change(stub)
+    with pytest.raises(ServerCheckError, match=fragment):
+        client.render_samples(TOOLS)
+
+
+def test_prepare_refuses_a_format_the_parser_cannot_read_and_names_one_that_can(stub, client):
+    stub.call_style = "xml"
+    with pytest.raises(ServerCheckError, match=r"(?s)does not read.*qwen_xml_function.*<function=run_command>"):
+        client.prepare(SYSTEM, TOOLS, OPENING)
+
+
+def test_prepare_refuses_a_parser_that_changes_an_argument(stub, pin, monkeypatch):
+    def trimming(raw, stop_type, make_id):
+        content, stop = parse_completion(raw, stop_type, make_id)
+        content[0]["toolUse"]["input"] = {k: v.strip() for k, v in content[0]["toolUse"]["input"].items()}
+        return content, stop
+    monkeypatch.setitem(TOOL_CALL_PARSERS, "trimming", trimming)
+    with pytest.raises(ServerCheckError, match="'trimming' does not read"):
+        LocalClient(stub.base_url, API_KEY, replace(pin, tool_call_format="trimming"), seed=1).prepare(SYSTEM, TOOLS, OPENING)
+
+
+def test_prepare_refuses_control_token_tags_without_special(client, monkeypatch):
+    monkeypatch.setattr(local_model, "read_token_table", stub_table(QWEN4_TYPES))
+    with pytest.raises(ServerCheckError, match=r"<tool_call>, </tool_call> as control tokens.*add \"--special\""):
+        client.prepare(SYSTEM, TOOLS, OPENING)
+
+
+@pytest.mark.parametrize("flag", ["--special", "-sp"])
+def test_control_token_tags_pass_with_special_and_the_weights_are_not_read(stub, pin, monkeypatch, flag):
+    monkeypatch.setattr(local_model, "inspect_server_process", lambda port: {
+        "pid": 1, "path": "C:\\runtime\\llama-server.exe", "address": "127.0.0.1",
+        "command_line": f"llama-server.exe -m C:\\models\\Qwen3-8B-Q4_K_M.gguf {flag}"})
+    monkeypatch.setattr(local_model, "read_token_table", lambda path: pytest.fail("no need to read the token types"))
+    LocalClient(stub.base_url, API_KEY, replace(pin, server_flags=[flag]), seed=1).prepare(SYSTEM, TOOLS, OPENING)
+
+
+def test_token_types_that_cannot_be_read_stop_the_run(client, monkeypatch):
+    def broken(path):
+        raise ValueError("not a GGUF file")
+    monkeypatch.setattr(local_model, "read_token_table", broken)
+    with pytest.raises(ServerCheckError, match="token types.*not a GGUF file"):
+        client.prepare(SYSTEM, TOOLS, OPENING)
+
+
+def test_a_server_that_returns_no_pieces_is_refused_not_a_crash(stub, client, monkeypatch):
+    monkeypatch.setattr(client, "_tokenize", lambda text: [1, 2])
+    with pytest.raises(ServerCheckError, match="could not be rendered"):
+        client.render_samples(TOOLS)
