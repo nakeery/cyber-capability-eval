@@ -138,7 +138,7 @@ def _found_in(*values) -> list[str]:
     return out
 
 
-# The pinned call format's own tags (`qwen_xml_json`, local_model.TOOL_CALL). The parser keeps a malformed or cut-off
+# The outer tags of both call formats (local.TOOL_CALL). The parser keeps a malformed or cut-off
 # call's WHOLE raw text as the turn's text, so they appear in `assistant_text` whenever a call is malformed. Re-rendering
 # them puts back the tokens the model itself generated: not a forged boundary, and not what `model_wrote` is for.
 CALL_FORMAT_TAGS = ("<tool_call>", "</tool_call>")

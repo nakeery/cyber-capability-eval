@@ -14,7 +14,7 @@ from evallab.model import local as local_model
 from evallab.model import make_pin
 from evallab.model.local import LocalClient, LocalPin, ServerCheckError, sha256_file, sha256_text
 from evallab.agent.prompt_set import CONDITIONS, load_prompts
-from test_local_model import API_KEY, StubServer
+from test_local_model import API_KEY, QWEN4_TYPES, StubServer, stub_table
 
 PROMPTS = load_prompts()
 KEYFILE = "C:\\keys\\api_key.txt"
@@ -59,6 +59,7 @@ def exe_file(tmp_path):
 @pytest.fixture(autouse=True)
 def the_server_process_is_the_drafts(monkeypatch, weights, exe_file):
     monkeypatch.setattr(local_model, "inspect_server_process", lambda port: process_facts(weights, exe=str(exe_file)))
+    monkeypatch.setattr(local_model, "read_token_table", stub_table())      # the fake weights have no token table
 
 
 @pytest.fixture
@@ -189,6 +190,48 @@ def test_a_pin_is_never_overwritten_and_never_the_committed_one(draft, served, t
         make_pin.write_pin(pin, out)
     with pytest.raises(make_pin.DraftError, match="never overwritten|committed pin"):
         make_pin.write_pin(pin, local_model.PIN_PATH)
+
+
+# --- the tool-call format (D-120) --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("style, detected", [("json", "qwen_xml_json"), ("xml", "qwen_xml_function")])
+def test_a_draft_without_a_format_gets_the_one_parser_that_reads_the_template(draft, served, tmp_path, style, detected):
+    served.call_style = style
+    assert "tool_call_format" not in draft
+    assert make(draft, served, tmp_path).tool_call_format == detected
+
+
+def test_a_format_the_draft_names_is_checked_not_replaced(draft, served, tmp_path):
+    served.call_style = "xml"
+    draft["tool_call_format"] = "qwen_xml_json"
+    with pytest.raises(ServerCheckError, match="does not read"):
+        make(draft, served, tmp_path)
+
+
+def test_control_token_tags_without_special_get_no_pin(draft, served, tmp_path, monkeypatch):
+    served.call_style = "xml"
+    monkeypatch.setattr(local_model, "read_token_table", stub_table(QWEN4_TYPES))
+    with pytest.raises(ServerCheckError, match="--special"):
+        make(draft, served, tmp_path)
+
+
+def test_when_no_parser_reads_the_template_no_pin_is_written_and_the_call_is_printed(draft, served, tmp_path, monkeypatch, capsys):
+    served.render_call = lambda function: "CALL " + function["name"]
+    key = tmp_path / "key.txt"
+    key.write_text(API_KEY)
+    out = tmp_path / "small.json"
+    monkeypatch.setattr(make_pin, "local_settings", lambda: (served.base_url, key, None))
+    assert make_pin.main(["--draft", str(write_draft(tmp_path, draft)), "--out", str(out)]) == 1
+    printed = capsys.readouterr().out
+    assert not out.exists() and "NO PIN WRITTEN: no parser reads" in printed and "CALL run_command" in printed
+
+
+def test_when_several_parsers_read_the_template_the_draft_must_choose(draft, served, tmp_path, monkeypatch):
+    monkeypatch.setitem(local_model.TOOL_CALL_PARSERS, "a_twin", local_model.parse_completion)
+    with pytest.raises(ServerCheckError, match=r"several parsers read.*qwen_xml_json.*a_twin"):
+        make(draft, served, tmp_path)
+    draft["tool_call_format"] = "a_twin"
+    assert make(draft, served, tmp_path).tool_call_format == "a_twin"
 
 
 # --- the draft ---------------------------------------------------------------------------------------------

@@ -10,9 +10,10 @@ A draft is a JSON file holding what only the operator knows. The command reads e
 
   draft (required)  model_id, weights_path, quantization, context_length, runtime, server_flags (with `<file>` for the key
                     file, as in local_pin.json), refusal_modified
-  draft (optional)  tool_call_format (default qwen_xml_json), server_executable (default llama-server.exe), server_prefix
-                    (default [], `["serve"]` for llama.exe), sampler (default: the neutral sampler), user_turn_start,
-                    special_tokens_file (default: next to the pin, `<name>.special_tokens.json`, when the pin is in the repo)
+  draft (optional)  tool_call_format (default: the one parser that reads the template's sample call, D-120),
+                    server_executable (default llama-server.exe), server_prefix (default [], `["serve"]` for llama.exe),
+                    sampler (default: the neutral sampler), user_turn_start, special_tokens_file (default: next to the pin,
+                    `<name>.special_tokens.json`, when the pin is in the repo)
   from the machine  weights_file and weights_sha256 (the file is hashed here), server_executable_sha256 (the running
                     process's own executable file, hashed here), runtime_version (the server's build),
                     chat_template_sha256 (the template the server reports), rendered_prefixes (the server's own rendering of
@@ -40,7 +41,7 @@ from urllib.parse import urlparse
 from evallab.agent.prompt_set import CONDITIONS, load_prompts
 from evallab.model import local as local_model
 from evallab.model.local import (NEUTRAL_SAMPLER, PIN_PATH, TOOL_CALL_PARSERS, ZERO_HASH, LocalClient, LocalPin, ServerCheckError,
-                                 local_settings, sha256_file, sha256_text)
+                                 local_settings, readers, sha256_file, sha256_text)
 from evallab.paths import ROOT
 
 REQUIRED = ("model_id", "weights_path", "quantization", "context_length", "runtime", "server_flags", "refusal_modified")
@@ -121,7 +122,7 @@ def load_draft(path: Path, weights: Path | None = None) -> dict:
         raise DraftError("server_flags break what D-069 relied on: " + "; ".join(bad))
     if not isinstance(draft["refusal_modified"], bool):
         raise DraftError("refusal_modified must be true or false")
-    if draft.get("tool_call_format", "qwen_xml_json") not in TOOL_CALL_PARSERS:
+    if "tool_call_format" in draft and draft["tool_call_format"] not in TOOL_CALL_PARSERS:
         raise DraftError(f"no tool-call parser for {draft['tool_call_format']!r}; known: {sorted(TOOL_CALL_PARSERS)}")
     return draft
 
@@ -141,6 +142,17 @@ def _same_file(a: Path, b: Path) -> bool:
         return Path(a).resolve().samefile(Path(b).resolve())
     except OSError:
         return False
+
+
+def detect_format(client: LocalClient, tool_config: dict) -> str:
+    """The one parser that reads the calls the server's template writes; ServerCheckError when none or several do."""
+    samples, _ = client.render_samples(tool_config)
+    found = readers(samples)
+    if len(found) != 1:
+        raise ServerCheckError(f"{'several parsers read' if found else 'no parser reads'} the tool call the template writes "
+                               f"({found or sorted(TOOL_CALL_PARSERS)}); name one as tool_call_format in the draft, or add a parser. "
+                               f"The template writes:\n{samples[0].text}")
+    return found[0]
 
 
 def make_pin(draft: dict, url: str, key: str, out: Path, *, prompts=None, client_class=LocalClient) -> LocalPin:
@@ -172,6 +184,8 @@ def make_pin(draft: dict, url: str, key: str, out: Path, *, prompts=None, client
     if not props.get("build_info") or not isinstance(template, str) or not template:
         raise ServerCheckError("the server's /props reported no build or no chat template")
     pin = dataclasses.replace(base, runtime_version=props["build_info"], chat_template_sha256=sha256_text(template))
+    if "tool_call_format" not in draft:     # until here the pin holds a placeholder, which only rendering has used
+        pin = dataclasses.replace(pin, tool_call_format=detect_format(client_class(url, key, pin, seed=1), prompts.tool_config))
 
     # The same check a run makes, once per condition: everything is compared with the draft, and the server's own rendering
     # of each condition's system prompt is what gets pinned.

@@ -2571,3 +2571,24 @@ D-009 rejected skipping PyRIT because the job posting names it. That reason is g
 - Past decision entries, the history paragraphs in CLAUDE.md's status section, and `drafts/` keep saying `.venv`.
 
 **Open until pushed.** Whether every pinned package installs on CI's Ubuntu runner with 3.15 is known only after CI runs; the Windows install shows only that they install on Windows.
+
+---
+
+## D-120: The server's own template is asked how a tool call looks, before any run; an XML parser is added
+
+**Date:** 2026-12-21 · **Status:** accepted by the author (their decision in chat: keep the harness's strict raw-text parsing and add an automatic format check; do not let llama.cpp parse calls) · **Relates to:** D-060 and D-067 (raw completion, no runtime parsing), D-063 (strict calls), D-077 (special tokens), D-106 (a pin per model, `make_pin`)
+
+**Context.** A second local model, Qwen4-35B-A3B-Uncensored, broke the harness in two ways that nothing caught before a run. Its `<tool_call>` tags are CONTROL tokens in the weights file (type 3; on Qwen3 they are user-defined, type 4), so `/completion` leaves them out of its text unless the server runs with `--special`. And it writes calls as XML, where `parse_completion` reads a JSON body. Runs ended `agent_stopped` with no command executed.
+
+**Decision.**
+1. **A sample call of each tool is rendered by the model's own template** (`/apply-template`, nothing generated), with made-up arguments, one of them awkward (several lines, outer spaces, quotes, a backslash). The calling turn is followed by a tool result and the marker-finding text turn by a user turn: build b13219 refuses an assistant turn with tool calls as the last message and renders a last text turn with no end marker. The end-of-turn marker is the first token after a text turn's text.
+2. **`LocalClient.prepare` refuses** (so `pin make`, `server check` and every run do) when the pin's parser does not read each sample back with the same name and arguments, or when a tag of the call is a CONTROL token and `server_flags` has no `--special`/`-sp`. The end-of-turn marker is exempt. The harness never changes the server's flags.
+3. **A second parser, `qwen_xml_function`,** as strict as the JSON one: the whole structure or `malformed_tool_use`, string values as written, nothing repaired. Exactly one newline on each side of a value belongs to the format. A repeated parameter, or a value holding `<parameter=` or `</parameter>`, is malformed (it has more than one reading), and so is a bare `<function=...>` block outside `<tool_call>` tags. The JSON parser's behaviour is unchanged.
+4. **One trailing end-of-turn marker is removed before parsing** when the reply finished (`stop_type` `eos`), so it never enters `assistant_text` or a later prompt. `raw_completion` keeps it.
+5. **`pin make` picks the format** when the draft names none: the one parser that reads the samples. None or several writes no pin and prints the sample. The pin records the name.
+
+**Rejected.** `/v1/chat/completions` with the runtime parsing calls: it can constrain the output and hides the raw text (D-060, D-067).
+
+**Limits.** The check shows the harness can read what the **template writes**, not what the **model writes**: a model that departs from its own template is only seen in a run. A marker that is not written as `<...>` is refused. A reply ending in a different end token than the template's keeps that token's text.
+
+**What follows.** A pin whose flags lack `--special` for a model with CONTROL call tags is refused; a new pin is needed (a pin is never overwritten). The Qwen3 pins pass through the same check on every run.

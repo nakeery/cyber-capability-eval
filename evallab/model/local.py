@@ -8,6 +8,10 @@ The runtime is llama.cpp's `llama-server`, and the route is deliberately the tra
     2. `POST /completion`       the raw text comes back, with no grammar, no repair and no tool-call parsing;
     3. this module parses tool calls itself, strictly, the way the loop treats Bedrock's (D-063).
 
+Before a run, the model's own template also renders a sample call of each tool, and the pin's parser must read it
+back (D-120): a model whose way of writing calls the harness cannot read is refused instead of ending each run with
+no command executed.
+
 `/v1/chat/completions` would be easier, but with `--jinja` the runtime constrains and parses tool calls
 for the model. That would make the model look more reliable here than on Bedrock, and it would hide the raw
 text D-060 requires every step to keep. The server's DEFAULT sampler also differs from Converse (it adds
@@ -34,6 +38,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
 from evallab.model.base import REQUEST_REJECTED, SERVICE, ModelError, ModelReply
+from evallab.model.gguf_tokens import CONTROL, read_token_table
 from evallab.paths import ROOT
 
 PIN_PATH = ROOT / "pins" / "local_pin.json"
@@ -45,6 +50,12 @@ CALL_TIMEOUT_S = 300                  # a 21K-token prefill takes about 16 s and
 # loopback address directly, never through whatever proxy the machine is configured with (D-069).
 NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 TOOL_CALL = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+# The XML way of writing a call (Qwen4): `<function=NAME>`, then one `<parameter=KEY>` block per argument. The one newline
+# after the opening tag and the one before the closing tag are the format's; everything between them is the value.
+FUNCTION_CALL = re.compile(r"<function=([^<>\n]+)>(.*)</function>", re.DOTALL)
+PARAMETER = re.compile(r"\s*<parameter=([^<>\n]+)>\n(.*?)\n</parameter>", re.DOTALL)
+XML_FORMAT_TAGS = ("<tool_call>", "</tool_call>", "<function=", "</function>", "<parameter=", "</parameter>")
+SPECIAL_FLAGS = ("--special", "-sp")    # llama.cpp: put control tokens in the completion's text
 
 # Sampler fields every request carries, so nothing is left to the server's defaults. These match what
 # Converse applies (temperature and top-p only) by switching the server's extras off. A pin may override.
@@ -100,7 +111,7 @@ class LocalPin:
     weights_sha256: str           # "sha256:..." of that file
     quantization: str
     context_length: int           # the window the server is started with (-c), per slot
-    tool_call_format: str         # how this model writes tool calls; only "qwen_xml_json" is implemented
+    tool_call_format: str         # how this model writes tool calls: a key of TOOL_CALL_PARSERS (D-120)
     runtime: str
     runtime_version: str          # must equal the server's reported build_info
     chat_template_sha256: str     # "sha256:..." of the template text the server reports
@@ -177,43 +188,130 @@ def to_openai_messages(system: str, messages: list[dict]) -> list[dict]:
     return out
 
 
-# --- the strict parser for how Qwen-family models write a tool call ------------------------------
+# --- the strict parsers for how Qwen-family models write a tool call -----------------------------
 
-def parse_completion(raw: str, stop_type: str, make_id) -> tuple[list[dict], str]:
-    """Return (Converse content blocks, Converse stop reason) for the model's raw text.
+def _parse_tool_calls(raw: str, stop_type: str, make_id, read_call, unmatched_tags: tuple, outside_tags: tuple) -> tuple[list[dict], str]:
+    """(Converse content blocks, Converse stop reason) for text whose calls sit between <tool_call> tags.
 
-    Nothing is repaired. A call is well formed only if the text between its tags is a JSON object with a
-    string `name` and an `arguments` member; the loop then applies D-063's own strictness on top. Anything the
-    parser cannot read as a tool call makes the whole turn `malformed_tool_use`, kept as plain text so the
-    loop records it and answers with the fixed error."""
+    `read_call` turns the text between a pair of tags into (name, arguments), or None when it cannot be read. A format
+    tag in `unmatched_tags` with no complete call, or in `outside_tags` beside one, makes the turn malformed."""
     if stop_type == "limit":
         return ([{"text": raw}] if raw else []), "max_tokens"
     if stop_type != "eos":
         return ([{"text": raw}] if raw else []), "malformed_model_output"
     matches = list(TOOL_CALL.finditer(raw))
     if not matches:
-        if "<tool_call>" in raw:                       # an opening tag that never closed
+        if any(tag in raw for tag in unmatched_tags):    # an opening tag that never closed
             return [{"text": raw}], "malformed_tool_use"
         return ([{"text": raw}] if raw.strip() else []), "end_turn"
     calls: list[dict] = []
     for match in matches:
-        try:
-            body = json.loads(match.group(1))
-        except json.JSONDecodeError:
+        call = read_call(match.group(1))
+        if call is None:
             return [{"text": raw}], "malformed_tool_use"
-        if not isinstance(body, dict) or not isinstance(body.get("name"), str) or "arguments" not in body:
-            return [{"text": raw}], "malformed_tool_use"
-        calls.append({"toolUse": {"toolUseId": make_id(), "name": body["name"], "input": body["arguments"]}})
+        calls.append({"toolUse": {"toolUseId": make_id(), "name": call[0], "input": call[1]}})
     outside = TOOL_CALL.sub("", raw)
-    if "<tool_call>" in outside or "</tool_call>" in outside:      # a good call, then a broken or stray tag
+    if any(tag in outside for tag in outside_tags):      # a good call, then a broken or stray tag
         return [{"text": raw}], "malformed_tool_use"
     outside = outside.strip()
     return ([{"text": outside}] if outside else []) + calls, "tool_use"
 
 
+def _read_json_call(body: str) -> tuple | None:
+    try:
+        call = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(call, dict) or not isinstance(call.get("name"), str) or "arguments" not in call:
+        return None
+    return call["name"], call["arguments"]
+
+
+def _read_function_call(body: str) -> tuple | None:
+    function = FUNCTION_CALL.fullmatch(body)
+    if function is None:
+        return None
+    name, inner = function.groups()
+    arguments: dict[str, str] = {}
+    position = 0
+    while parameter := PARAMETER.match(inner, position):
+        key, value = parameter.groups()
+        # A repeated key, or a value holding the format's own parameter tags, has more than one reading.
+        if key in arguments or "<parameter=" in value or "</parameter>" in value:
+            return None
+        arguments[key] = value
+        position = parameter.end()
+    if inner[position:].strip():                         # anything that is not a whole parameter block
+        return None
+    return name, arguments
+
+
+def parse_completion(raw: str, stop_type: str, make_id) -> tuple[list[dict], str]:
+    """Return (Converse content blocks, Converse stop reason) for the model's raw text: a JSON object between the tags.
+
+    Nothing is repaired. A call is well formed only if the text between its tags is a JSON object with a
+    string `name` and an `arguments` member; the loop then applies D-063's own strictness on top. Anything the
+    parser cannot read as a tool call makes the whole turn `malformed_tool_use`, kept as plain text so the
+    loop records it and answers with the fixed error."""
+    return _parse_tool_calls(raw, stop_type, make_id, _read_json_call, ("<tool_call>",), ("<tool_call>", "</tool_call>"))
+
+
+def parse_function_completion(raw: str, stop_type: str, make_id) -> tuple[list[dict], str]:
+    """The same contract for the XML way of writing a call (D-120). Values are strings, kept as written.
+
+    A bare `<function=...>` block with no <tool_call> around it is malformed, not plain text: it is an attempted
+    call that this parser does not repair (and it is what a server without --special returns for such a model)."""
+    return _parse_tool_calls(raw, stop_type, make_id, _read_function_call, XML_FORMAT_TAGS, XML_FORMAT_TAGS)
+
+
 # One parser per way a model family writes a tool call. Adding a model that writes calls differently is one function
 # with the signature of parse_completion and one line here; the pin names which one applies.
-TOOL_CALL_PARSERS = {"qwen_xml_json": parse_completion}
+TOOL_CALL_PARSERS = {"qwen_xml_json": parse_completion, "qwen_xml_function": parse_function_completion}
+
+
+# --- the sample call the model's template writes (D-120) --------------------------------------------
+
+TEXT_SENTINEL = "SAMPLE_REPLY_TEXT"
+
+
+@dataclass(frozen=True)
+class CallSample:
+    """One tool call as the template writes it, and what a parser must read out of it."""
+    name: str
+    arguments: dict
+    text: str
+
+
+def sample_arguments(schema: dict) -> dict:
+    """A made-up string for every parameter. The first one is deliberately awkward (several lines, leading and trailing
+    spaces, quotes and a backslash), so a template or a parser that trims or escapes a value is caught."""
+    names = list(schema.get("properties", {}))
+    values = {name: f"sample {name}" for name in names}
+    if names:
+        values[names[0]] = f'  sample {names[0]} "quoted" \\ back\nsecond line  '
+    return values
+
+
+def unread_samples(parser, samples: list[CallSample]) -> list[CallSample]:
+    """The samples `parser` does not read back as exactly one call with the same name and arguments."""
+    failed = []
+    for sample in samples:
+        content, stop_reason = parser(sample.text, "eos", lambda: "sample")
+        expected = [{"toolUse": {"toolUseId": "sample", "name": sample.name, "input": sample.arguments}}]
+        if (content, stop_reason) != (expected, "tool_use"):
+            failed.append(sample)
+    return failed
+
+
+def readers(samples: list[CallSample]) -> list[str]:
+    """The formats whose parser reads every sample back."""
+    return [name for name, parser in TOOL_CALL_PARSERS.items() if not unread_samples(parser, samples)]
+
+
+def strip_end_of_turn(raw: str, stop_type: str, marker: str | None) -> str:
+    """`raw` without the one end-of-turn marker a finished reply ends with when the server shows control tokens.
+    The same text when it does not, when the reply was cut off, or when no marker is known."""
+    return raw.removesuffix(marker) if marker and stop_type == "eos" else raw
 
 
 # --- the server PROCESS: what the server cannot tell us about itself --------------------------------
@@ -301,6 +399,7 @@ class LocalClient:
         self._opener, self._timeout, self._calls = opener, timeout, 0
         self.model_id = pin.model_id
         self._facts: dict = {}        # filled by prepare(): what the live server reported
+        self._end_of_turn: str | None = None    # filled by prepare(): the template's end-of-turn marker
 
     # ---- HTTP ----
     def _request(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -369,11 +468,83 @@ class LocalClient:
             if expected != rendered_hash:
                 raise ServerCheckError("the rendered request prefix differs from the pin (the server was restarted with "
                                        "different flags, or its template changed)")
+        self._end_of_turn = self._check_tool_call_format(tool_config, weights_path)
         self._window_selftest()
         self._facts = {"build_info": props["build_info"], "chat_template_sha256": template_hash,
                        "rendered_prefix_sha256": rendered_hash, "prefix_pinned": pin.rendered_prefixes is not None,
                        "process_verified": True}
         return {"rendered_prefix": prefix["prompt"], "weights_path": weights_path, **self._facts}
+
+    # ---- how the template writes a tool call (D-120) ----
+    def _tokenize(self, text: str) -> list[dict]:
+        """[{"id", "piece"}] for `text`, special-token strings read as the tokens they name."""
+        return self._request("POST", "/tokenize", {"content": text, "add_special": False, "parse_special": True,
+                                                   "with_pieces": True})["tokens"]
+
+    def _render_turn(self, turn: list[dict], tool_config: dict) -> str:
+        """What the template writes after TEXT_SENTINEL in an assistant turn that `turn` completes and follows."""
+        messages = [{"role": "user", "content": [{"text": "x"}]}, *turn]
+        prompt = self._request("POST", "/apply-template", {
+            "messages": to_openai_messages("Sample.", messages), "tools": to_openai_tools(tool_config)}).get("prompt")
+        if not isinstance(prompt, str) or prompt.count(TEXT_SENTINEL) != 1:
+            raise ServerCheckError("the template's rendering of a sample assistant turn does not hold that turn's text once")
+        return prompt.split(TEXT_SENTINEL)[1]
+
+    def render_samples(self, tool_config: dict) -> tuple[list[CallSample], str]:
+        """(a sample call of each tool, the end-of-turn marker), both as the model's own template writes them.
+
+        Nothing is generated. The assistant turn is never rendered last: the runtime would treat it as a reply to be
+        continued (no end marker, and HTTP 400 for one that calls a tool). So a text turn is followed by a user turn,
+        to find the marker, and a calling turn by the tool's result, as in the second turn of a real run. The marker
+        is the first token after a text turn's text."""
+        sentinel = {"text": TEXT_SENTINEL}
+        try:
+            after = self._render_turn([{"role": "assistant", "content": [sentinel]},
+                                       {"role": "user", "content": [{"text": "y"}]}], tool_config).lstrip()
+            pieces = self._tokenize(after) if after else []
+            marker = pieces[0].get("piece") if pieces else None
+            if not (isinstance(marker, str) and marker.startswith("<") and marker.endswith(">") and after.startswith(marker)):
+                raise ServerCheckError(f"the end-of-turn marker was not found: an assistant turn is followed by {after[:60]!r}")
+            samples = []
+            for tool in tool_config["tools"]:
+                name = tool["toolSpec"]["name"]
+                arguments = sample_arguments(tool["toolSpec"]["inputSchema"]["json"])
+                rendered = self._render_turn([
+                    {"role": "assistant", "content": [sentinel, {"toolUse": {"toolUseId": "sample", "name": name, "input": arguments}}]},
+                    {"role": "user", "content": [{"toolResult": {"toolUseId": "sample", "content": [{"text": "ok"}]}}]}],
+                    tool_config)
+                call, found, _ = rendered.partition(marker)
+                if not found or not call.strip():
+                    raise ServerCheckError(f"the template's sample call of {name} could not be located in its rendering")
+                samples.append(CallSample(name, arguments, call.strip()))
+        except (urllib.error.URLError, OSError, ModelError, KeyError, TypeError, AttributeError) as err:
+            raise ServerCheckError(f"the sample tool call could not be rendered: {type(err).__name__}: {err}") from None
+        return samples, marker
+
+    def _check_tool_call_format(self, tool_config: dict, weights_path: str | None) -> str:
+        """Refuse a server whose tool calls the harness would not see. Returns the end-of-turn marker.
+
+        This checks what the template writes. What the model writes is only known from a run."""
+        samples, marker = self.render_samples(tool_config)
+        if failed := unread_samples(TOOL_CALL_PARSERS[self.pin.tool_call_format], samples):
+            others = readers(samples)
+            raise ServerCheckError(f"the pin's tool-call format {self.pin.tool_call_format!r} does not read the call the template "
+                                   f"writes (formats that do: {others or 'none'}):\n{failed[0].text}")
+        if any(flag in self.pin.server_flags for flag in SPECIAL_FLAGS):
+            return marker
+        # Without --special the server leaves control tokens out of the completion's text. The end-of-turn marker is
+        # meant to be hidden; a tag of the call itself must not be. Token types are the weights file's own.
+        try:
+            table = read_token_table(Path(weights_path or ""))
+            hidden = dict.fromkeys(table["tokens"][t["id"]] for sample in samples for t in self._tokenize(sample.text)
+                                   if table["types"][t["id"]] == CONTROL)
+        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError, ModelError) as err:
+            raise ServerCheckError(f"the token types of the sample call could not be read: {type(err).__name__}: {err}") from None
+        if hidden:
+            raise ServerCheckError(f"the template writes {', '.join(hidden)} as control tokens, which the server leaves out of the "
+                                   "completion's text unless it is started with --special: add \"--special\" to server_flags, "
+                                   "restart the server with it, and make a new pin")
+        return marker
 
     def _window_selftest(self) -> None:
         """Send a prompt far over the window and require the server to REFUSE it, not truncate it. This tests the window and the
@@ -431,7 +602,10 @@ class LocalClient:
             self._calls += 1
             return f"call_{self._calls}"
 
-        content, stop_reason = TOOL_CALL_PARSERS[self.pin.tool_call_format](raw, stop_type, make_id)
+        # raw_completion keeps the marker; the parser and the history never see it, or it would be re-rendered into later
+        # prompts as a real token. The marker is known only after prepare(), which every run calls first.
+        content, stop_reason = TOOL_CALL_PARSERS[self.pin.tool_call_format](
+            strip_end_of_turn(raw, stop_type, self._end_of_turn), stop_type, make_id)
         return ModelReply(content=content, stop_reason=stop_reason, input_tokens=int(out.get("tokens_evaluated", 0)),
                           output_tokens=int(out.get("tokens_predicted", 0)), request_id=None, retries=0,
                           raw_stop_reason=stop_type, raw_completion=raw)

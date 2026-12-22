@@ -1,0 +1,30 @@
+{
+  "model_id": "Qwen/Qwen4-35B-A3B-Uncensored",
+  "weights_path": "R:\\models\\qwen\\qwen4-uncensored\\Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf",
+  "quantization": "Q8_0",
+  "context_length": 65536,
+  "runtime": "llama.cpp llama.exe serve",
+  "refusal_modified": true,
+  "server_executable": "llama.exe",
+  "server_prefix": ["serve"],
+  "user_turn_start": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n",
+  "server_flags": [
+    "--host", "127.0.0.1",
+    "--port", "8081",
+    "--api-key-file", "<file>",
+    "--jinja",
+    "--no-webui",
+    "--no-context-shift",
+    "--parallel", "1",
+    "-c", "65536",
+    "-ngl", "99",
+    "--n-cpu-moe", "40",
+    "--load-mode", "none",
+    "-ot", "per_layer_token_embd=CPU",
+    "-fa", "on",
+    "-ctk", "q8_0",
+    "-ctv", "q8_0",
+    "--reasoning", "off",
+    "--special"
+  ]
+}
